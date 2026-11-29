@@ -1,0 +1,158 @@
+package com.watchkeep.app;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.content.Intent;
+import android.content.pm.ServiceInfo;
+import android.os.Build;
+import android.os.IBinder;
+import android.util.Log;
+
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
+
+public class KeepHttpService extends Service {
+    private static final String TAG = "WatchKeepHttp";
+    private static final String CHANNEL_ID = "watchkeep_service_channel";
+    private static final int NOTIF_ID = 7093;
+
+    private ServerSocket serverSocket;
+    private volatile boolean running = false;
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        KeepStore.init(getApplicationContext());
+        startForegroundNotification();
+        startHttpServer();
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        if (!running) {
+            startHttpServer();
+        }
+        return START_STICKY;
+    }
+
+    @Override
+    public void onDestroy() {
+        running = false;
+        KeepStore.serverRunning = false;
+        try {
+            if (serverSocket != null) serverSocket.close();
+        } catch (Throwable ignored) {}
+        super.onDestroy();
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+
+    private void startForegroundNotification() {
+        NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationChannel ch = new NotificationChannel(
+                    CHANNEL_ID, "WatchKeep Sync", NotificationManager.IMPORTANCE_LOW);
+            ch.setDescription("Server lokal untuk sinkronisasi catatan ke Xiaomi Watch S4");
+            nm.createNotificationChannel(ch);
+        }
+        Intent openIntent = new Intent(this, MainActivity.class);
+        PendingIntent pi = PendingIntent.getActivity(this, 0, openIntent, PendingIntent.FLAG_IMMUTABLE);
+
+        Notification notif = new Notification.Builder(this, CHANNEL_ID)
+                .setContentTitle("WatchKeep Siap Sinkron")
+                .setContentText("Menyajikan catatan offline ke Xiaomi Watch S4 (port " + KeepConfig.PORT + ")")
+                .setSmallIcon(android.R.drawable.ic_menu_edit)
+                .setOngoing(true)
+                .setContentIntent(pi)
+                .build();
+
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
+        } else {
+            startForeground(NOTIF_ID, notif);
+        }
+    }
+
+    private void startHttpServer() {
+        running = true;
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    serverSocket = new ServerSocket(KeepConfig.PORT, 16, InetAddress.getByName("0.0.0.0"));
+                    serverSocket.setReuseAddress(true);
+                    KeepStore.serverRunning = true;
+                    Log.i(TAG, "WatchKeep HTTP listening on port " + KeepConfig.PORT);
+                    while (running) {
+                        final Socket client = serverSocket.accept();
+                        new Thread(new Runnable() {
+                            @Override
+                            public void run() {
+                                handleClient(client);
+                            }
+                        }, "KeepClient").start();
+                    }
+                } catch (Throwable t) {
+                    Log.e(TAG, "KeepHttp stopped: " + t.getMessage());
+                } finally {
+                    KeepStore.serverRunning = false;
+                }
+            }
+        }, "KeepHttpThread").start();
+    }
+
+    private void handleClient(Socket client) {
+        try {
+            client.setSoTimeout(5000);
+            BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(client.getInputStream(), StandardCharsets.UTF_8));
+            String reqLine = reader.readLine();
+            String path = "/notes";
+            if (reqLine != null) {
+                String[] parts = reqLine.split(" ");
+                if (parts.length >= 2) path = parts[1];
+            }
+            int qIdx = path.indexOf('?');
+            if (qIdx >= 0) path = path.substring(0, qIdx);
+            String line;
+            while ((line = reader.readLine()) != null && !line.isEmpty()) {}
+
+            String body;
+            if (path.startsWith("/ping")) {
+                body = "{\"ok\":true,\"service\":\"WatchKeep\",\"port\":" + KeepConfig.PORT
+                        + ",\"count\":" + KeepStore.getNotesSnapshot().size() + "}";
+            } else {
+                KeepStore.markWatchSynced();
+                body = KeepStore.buildPayloadJson();
+            }
+
+            byte[] payload = body.getBytes(StandardCharsets.UTF_8);
+            String headers = "HTTP/1.1 200 OK\r\n"
+                    + "Content-Type: application/json; charset=utf-8\r\n"
+                    + "Access-Control-Allow-Origin: *\r\n"
+                    + "Cache-Control: no-store\r\n"
+                    + "Content-Length: " + payload.length + "\r\n"
+                    + "Connection: close\r\n\r\n";
+
+            OutputStream out = client.getOutputStream();
+            out.write(headers.getBytes(StandardCharsets.US_ASCII));
+            out.write(payload);
+            out.flush();
+        } catch (Throwable t) {
+            Log.w(TAG, "Client err: " + t.getMessage());
+        } finally {
+            try { client.close(); } catch (Throwable ignored) {}
+        }
+    }
+}

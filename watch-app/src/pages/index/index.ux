@@ -1,0 +1,823 @@
+<template>
+  <div class="root">
+    <!-- ==================== VIEW 1: NOTE LIST / EMPTY ONBOARDING ==================== -->
+    <div class="list-view" if="{{ mode === 'list' }}">
+      <div class="list-header" if="{{ notes.length > 0 }}">
+        <text class="list-title">WATCHKEEP ({{ notes.length }})</text>
+        <text class="list-sub">{{ syncStatus }}</text>
+      </div>
+
+      <list class="note-list" if="{{ notes.length > 0 }}">
+        <list-item type="note" class="note-row-wrap" for="{{ (idx, it) in notes }}">
+          <div class="note-card" onclick="openNote(idx)">
+            <div class="color-bar" style="background-color: {{ it.color }};"></div>
+            <div class="note-text-col">
+              <text class="note-title">{{ it.pinned ? '★ ' + it.title : it.title }}</text>
+              <text class="note-preview">{{ it.preview }}</text>
+            </div>
+            <text class="note-arrow">›</text>
+          </div>
+        </list-item>
+      </list>
+
+      <div class="list-foot" if="{{ notes.length > 0 }}">
+        <div class="{{ syncing ? 'btn-syncing' : 'btn-sync' }}" onclick="startSync">
+          <text class="btn-sync-txt">{{ syncing ? 'MENSINKRON...' : 'SYNC DARI HP' }}</text>
+        </div>
+      </div>
+
+      <!-- Empty State -->
+      <div class="empty-screen" if="{{ notes.length === 0 }}">
+        <image class="empty-logo" src="/common/logo.png"></image>
+        <text class="empty-title">WatchKeep</text>
+        <text class="empty-desc">Tulis catatan di aplikasi WatchKeep HP lalu tekan SYNC untuk simpan offline di jam.</text>
+        <text class="empty-status">{{ syncStatus }}</text>
+        <div class="{{ syncing ? 'btn-syncing' : 'btn-sync' }}" onclick="startSync">
+          <text class="btn-sync-txt">{{ syncing ? 'MENSINKRON...' : 'SYNC DARI HP' }}</text>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== VIEW 2: NOTE READER & CHECKLIST ==================== -->
+    <div class="read-view" if="{{ mode === 'read' }}">
+      <!-- Top Title Pill -->
+      <div class="read-pill" onclick="backToList">
+        <div class="read-dot" style="background-color: {{ curColor }};"></div>
+        <text class="read-title">{{ curTitle }}</text>
+        <text class="read-count">{{ curIndex + 1 }}/{{ notes.length }}</text>
+      </div>
+
+      <!-- Scrollable Reading / Checklist Area -->
+      <list class="read-list" if="{{ curChecklist }}">
+        <list-item type="chk" class="chk-wrap" for="{{ (lIdx, row) in curCheckRows }}">
+          <div class="{{ row.done ? 'chk-row-done' : 'chk-row' }}" onclick="toggleCheck(lIdx)">
+            <text class="{{ row.done ? 'chk-box-done' : 'chk-box' }}">{{ row.done ? '☑' : '☐' }}</text>
+            <text class="{{ row.done ? 'chk-txt-done' : 'chk-txt' }}" style="font-size: {{ fontSize }}px;">{{ row.text }}</text>
+          </div>
+        </list-item>
+      </list>
+
+      <scroll class="read-scroll" scroll-y="true" if="{{ !curChecklist }}">
+        <div class="read-body-box">
+          <text class="read-body-txt" style="font-size: {{ fontSize }}px; line-height: {{ lineHeight }}px;">{{ curBody }}</text>
+        </div>
+      </scroll>
+
+      <!-- Bottom Controls: PREV | LIST | Aa | NEXT -->
+      <div class="ctrl-row">
+        <div class="ctrl-nav" onclick="prevNote">
+          <text class="ctrl-nav-txt">◀</text>
+        </div>
+        <div class="ctrl-mid" onclick="backToList">
+          <text class="ctrl-mid-txt">LIST</text>
+        </div>
+        <div class="ctrl-font" onclick="cycleFontSize">
+          <text class="ctrl-font-txt">{{ fontLabel }}</text>
+        </div>
+        <div class="ctrl-nav" onclick="nextNote">
+          <text class="ctrl-nav-txt">▶</text>
+        </div>
+      </div>
+    </div>
+  </div>
+</template>
+
+<script>
+import fetch from '@system.fetch'
+import storage from '@system.storage'
+import vibrator from '@system.vibrator'
+import { RELAY_URL, LOCAL_PORT } from '../../config'
+
+const STORAGE_KEY = 'watchkeep_data_v1'
+const FONT_SIZES = [20, 24, 28]
+const FONT_LABELS = ['Aa S', 'Aa M', 'Aa L']
+
+function parseJsonSafe(raw) {
+  if (!raw) return null
+  if (typeof raw === 'object') return raw
+  const s = String(raw).trim()
+  if (!s) return null
+  try {
+    return JSON.parse(s)
+  } catch (e) {
+    return null
+  }
+}
+
+function makePreview(note, checkMap) {
+  const body = String(note.body || '').trim()
+  if (!body) return '(Catatan kosong)'
+  if (note.checklist) {
+    const rawLines = body.split('\n')
+    let total = 0
+    let done = 0
+    for (let i = 0; i < rawLines.length; i++) {
+      if (rawLines[i].trim()) {
+        if (checkMap && checkMap[String(total)]) done++
+        total++
+      }
+    }
+    return 'Checklist · ' + done + '/' + total + ' selesai'
+  }
+  const flat = body.replace(/\r/g, '').replace(/\n+/g, ' · ')
+  return flat.length > 42 ? flat.substring(0, 42) + '...' : flat
+}
+
+export default {
+  private: {
+    mode: 'list', // 'list' | 'read'
+    notes: [],
+    checks: {},   // { noteId: { "0": true, ... } }
+    curIndex: 0,
+    curId: '',
+    curTitle: '',
+    curBody: '',
+    curColor: '#fbbf24',
+    curChecklist: false,
+    curCheckRows: [],
+    fontIdx: 1,
+    fontSize: 24,
+    lineHeight: 32,
+    fontLabel: 'Aa M',
+    activeLocalIp: '',
+    localPort: LOCAL_PORT || 18767,
+    syncing: false,
+    syncStatus: 'Tersimpan offline · Tap SYNC utk update'
+  },
+
+  onInit() {
+    this.loadLocal()
+  },
+
+  buzz(m) {
+    try {
+      vibrator.vibrate({ mode: m || 'short' })
+    } catch (e) {}
+  },
+
+  loadLocal() {
+    const self = this
+    try {
+      storage.get({
+        key: STORAGE_KEY,
+        success: function(val) {
+          const obj = parseJsonSafe(val)
+          if (obj) {
+            if (obj.localIp) self.activeLocalIp = String(obj.localIp)
+            if (obj.localPort) self.localPort = Number(obj.localPort)
+            if (obj.checks && typeof obj.checks === 'object') self.checks = obj.checks
+            if (typeof obj.fontIdx === 'number' && obj.fontIdx >= 0 && obj.fontIdx < FONT_SIZES.length) {
+              self.fontIdx = obj.fontIdx
+              self.applyFontIdx()
+            }
+            if (obj.notes && obj.notes.length > 0) {
+              self.setNotesArray(obj.notes)
+              self.syncStatus = self.notes.length + ' catatan offline siap dibaca'
+              return
+            }
+          }
+          self.notes = []
+          self.syncStatus = 'Siap sinkron dari HP'
+        },
+        fail: function() {
+          self.notes = []
+        }
+      })
+    } catch (e) {}
+  },
+
+  saveLocal() {
+    const cleanNotes = []
+    for (let i = 0; i < this.notes.length; i++) {
+      const n = this.notes[i]
+      cleanNotes.push({
+        id: n.id,
+        title: n.title,
+        body: n.body,
+        color: n.color,
+        checklist: n.checklist,
+        pinned: n.pinned,
+        updatedAt: n.updatedAt
+      })
+    }
+    const payload = JSON.stringify({
+      localIp: this.activeLocalIp,
+      localPort: this.localPort,
+      fontIdx: this.fontIdx,
+      checks: this.checks,
+      notes: cleanNotes
+    })
+    try {
+      storage.set({ key: STORAGE_KEY, value: payload })
+    } catch (e) {}
+  },
+
+  setNotesArray(rawNotes) {
+    const out = []
+    for (let i = 0; i < rawNotes.length; i++) {
+      const n = rawNotes[i]
+      if (!n || !n.id) continue
+      const id = String(n.id)
+      const item = {
+        id: id,
+        title: String(n.title || 'Catatan'),
+        body: String(n.body || ''),
+        color: String(n.color || '#fbbf24'),
+        checklist: !!n.checklist,
+        pinned: !!n.pinned,
+        updatedAt: Number(n.updatedAt || 0),
+        preview: ''
+      }
+      item.preview = makePreview(item, this.checks[id])
+      out.push(item)
+    }
+    this.notes = out
+  },
+
+  openNote(idx) {
+    if (!this.notes || idx < 0 || idx >= this.notes.length) return
+    this.buzz('short')
+    this.curIndex = idx
+    this.bindCurrentNote()
+    this.mode = 'read'
+  },
+
+  backToList() {
+    this.buzz('short')
+    // Refresh preview counts if checklist changed
+    for (let i = 0; i < this.notes.length; i++) {
+      this.notes[i].preview = makePreview(this.notes[i], this.checks[this.notes[i].id])
+    }
+    this.mode = 'list'
+  },
+
+  prevNote() {
+    if (this.notes.length <= 1) return
+    this.buzz('short')
+    this.curIndex = (this.curIndex - 1 + this.notes.length) % this.notes.length
+    this.bindCurrentNote()
+  },
+
+  nextNote() {
+    if (this.notes.length <= 1) return
+    this.buzz('short')
+    this.curIndex = (this.curIndex + 1) % this.notes.length
+    this.bindCurrentNote()
+  },
+
+  bindCurrentNote() {
+    if (!this.notes || this.notes.length === 0) {
+      this.mode = 'list'
+      return
+    }
+    if (this.curIndex >= this.notes.length) this.curIndex = 0
+    const n = this.notes[this.curIndex]
+    this.curId = n.id
+    this.curTitle = n.title
+    this.curBody = n.body || '(Kosong)'
+    this.curColor = n.color || '#fbbf24'
+    this.curChecklist = !!n.checklist
+    if (this.curChecklist) {
+      const lines = String(n.body || '').split('\n')
+      const cmap = this.checks[n.id] || {}
+      const rows = []
+      let rowNum = 0
+      for (let i = 0; i < lines.length; i++) {
+        const txt = lines[i].trim()
+        if (!txt) continue
+        rows.push({
+          text: txt,
+          done: !!cmap[String(rowNum)]
+        })
+        rowNum++
+      }
+      this.curCheckRows = rows
+    } else {
+      this.curCheckRows = []
+    }
+  },
+
+  toggleCheck(rowIdx) {
+    if (!this.curId || rowIdx < 0 || rowIdx >= this.curCheckRows.length) return
+    this.buzz('short')
+    if (!this.checks[this.curId]) this.checks[this.curId] = {}
+    const key = String(rowIdx)
+    const nextVal = !this.checks[this.curId][key]
+    this.checks[this.curId][key] = nextVal
+    // Rebuild array so Vela UI re-renders cleanly
+    const updated = []
+    for (let i = 0; i < this.curCheckRows.length; i++) {
+      updated.push({
+        text: this.curCheckRows[i].text,
+        done: i === rowIdx ? nextVal : this.curCheckRows[i].done
+      })
+    }
+    this.curCheckRows = updated
+    this.saveLocal()
+  },
+
+  cycleFontSize() {
+    this.buzz('short')
+    this.fontIdx = (this.fontIdx + 1) % FONT_SIZES.length
+    this.applyFontIdx()
+    this.saveLocal()
+  },
+
+  applyFontIdx() {
+    this.fontSize = FONT_SIZES[this.fontIdx]
+    this.lineHeight = this.fontSize + 9
+    this.fontLabel = FONT_LABELS[this.fontIdx]
+  },
+
+  // ==================== HYBRID SYNC (DIRECT HP :18767 + CLOUD FALLBACK) ====================
+  startSync() {
+    if (this.syncing) return
+    this.buzz('short')
+    this.syncing = true
+    this.syncStatus = 'Menghubungi HP...'
+
+    if (this.activeLocalIp) {
+      this.fetchDirect(this.activeLocalIp, true)
+    } else {
+      this.fetchCloud()
+    }
+  },
+
+  fetchDirect(ip, fallbackCloud) {
+    const self = this
+    fetch.fetch({
+      url: 'http://' + ip + ':' + this.localPort + '/notes',
+      method: 'GET',
+      responseType: 'text',
+      success: function(res) {
+        if (res && res.code >= 200 && res.code < 300) {
+          const obj = parseJsonSafe(res.data)
+          if (obj && obj.notes) {
+            self.activeLocalIp = ip
+            self.applySyncedPayload(obj, 'Direct HP')
+            return
+          }
+        }
+        if (fallbackCloud) {
+          self.activeLocalIp = ''
+          self.fetchCloud()
+        } else {
+          self.finishError('Gagal baca HP')
+        }
+      },
+      fail: function() {
+        if (fallbackCloud) {
+          self.activeLocalIp = ''
+          self.fetchCloud()
+        } else {
+          self.finishError('HP tidak merespons')
+        }
+      }
+    })
+  },
+
+  fetchCloud() {
+    const self = this
+    this.syncStatus = 'Mencari HP / Cloud...'
+    fetch.fetch({
+      url: RELAY_URL,
+      method: 'GET',
+      responseType: 'text',
+      success: function(res) {
+        if (res && res.code >= 200 && res.code < 300) {
+          const obj = parseJsonSafe(res.data)
+          if (obj && obj.notes) {
+            if (obj.port) self.localPort = Number(obj.port)
+            if (obj.ips && obj.ips.length > 0) {
+              self.probeLocalIps(obj.ips, 0, obj)
+            } else {
+              self.applySyncedPayload(obj, 'Cloud')
+            }
+            return
+          }
+          self.finishError('Belum ada catatan di HP')
+        } else {
+          self.finishError('Cloud HTTP ' + (res ? res.code : '?'))
+        }
+      },
+      fail: function(err, code) {
+        self.finishError('Offline (' + code + ') · Cek BT/Internet')
+      }
+    })
+  },
+
+  probeLocalIps(ips, idx, cloudObj) {
+    if (idx >= ips.length) {
+      this.applySyncedPayload(cloudObj, 'Cloud')
+      return
+    }
+    const self = this
+    const ip = String(ips[idx])
+    fetch.fetch({
+      url: 'http://' + ip + ':' + this.localPort + '/notes',
+      method: 'GET',
+      responseType: 'text',
+      success: function(res) {
+        if (res && res.code >= 200 && res.code < 300) {
+          const directObj = parseJsonSafe(res.data)
+          if (directObj && directObj.notes) {
+            self.activeLocalIp = ip
+            self.applySyncedPayload(directObj, 'Direct HP')
+            return
+          }
+        }
+        self.probeLocalIps(ips, idx + 1, cloudObj)
+      },
+      fail: function() {
+        self.probeLocalIps(ips, idx + 1, cloudObj)
+      }
+    })
+  },
+
+  applySyncedPayload(obj, via) {
+    // Prune check states of deleted notes
+    const validIds = {}
+    const arr = obj.notes || []
+    for (let i = 0; i < arr.length; i++) {
+      if (arr[i] && arr[i].id) validIds[String(arr[i].id)] = true
+    }
+    const nextChecks = {}
+    for (const k in this.checks) {
+      if (validIds[k]) nextChecks[k] = this.checks[k]
+    }
+    this.checks = nextChecks
+
+    this.setNotesArray(arr)
+    this.saveLocal()
+    this.syncing = false
+    this.buzz('long')
+    this.syncStatus = 'Tersinkron (' + this.notes.length + ' · ' + via + ')'
+    if (this.mode === 'read') {
+      if (this.notes.length === 0) this.mode = 'list'
+      else this.bindCurrentNote()
+    }
+  },
+
+  finishError(msg) {
+    this.syncing = false
+    this.syncStatus = msg
+  }
+}
+</script>
+
+<style>
+.root {
+  width: 466px;
+  height: 466px;
+  background-color: #000000;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+/* ==================== LIST VIEW ==================== */
+.list-view {
+  width: 466px;
+  height: 466px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.list-header {
+  width: 310px;
+  flex-direction: column;
+  align-items: center;
+  margin-top: 20px;
+  margin-bottom: 8px;
+}
+
+.list-title {
+  font-size: 20px;
+  font-weight: bold;
+  color: #fbbf24;
+}
+
+.list-sub {
+  width: 300px;
+  font-size: 14px;
+  color: #94a3b8;
+  text-align: center;
+  lines: 1;
+  text-overflow: ellipsis;
+  margin-top: 2px;
+}
+
+.note-list {
+  width: 374px;
+  height: 292px;
+}
+
+.note-row-wrap {
+  width: 374px;
+  height: 82px;
+  align-items: center;
+  justify-content: center;
+}
+
+.note-card {
+  width: 362px;
+  height: 72px;
+  border-radius: 20px;
+  background-color: #151a24;
+  flex-direction: row;
+  align-items: center;
+  padding-left: 12px;
+  padding-right: 14px;
+}
+
+.color-bar {
+  width: 7px;
+  height: 46px;
+  border-radius: 4px;
+  margin-right: 12px;
+}
+
+.note-text-col {
+  width: 288px;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.note-title {
+  font-size: 21px;
+  font-weight: bold;
+  color: #ffffff;
+  lines: 1;
+  text-overflow: ellipsis;
+}
+
+.note-preview {
+  font-size: 15px;
+  color: #94a3b8;
+  lines: 1;
+  text-overflow: ellipsis;
+  margin-top: 2px;
+}
+
+.note-arrow {
+  font-size: 26px;
+  font-weight: bold;
+  color: #64748b;
+}
+
+.list-foot {
+  width: 240px;
+  height: 50px;
+  align-items: center;
+  justify-content: center;
+  margin-top: 8px;
+  margin-bottom: 16px;
+}
+
+.btn-sync {
+  width: 224px;
+  height: 46px;
+  border-radius: 23px;
+  background-color: #f59e0b;
+  align-items: center;
+  justify-content: center;
+}
+
+.btn-syncing {
+  width: 224px;
+  height: 46px;
+  border-radius: 23px;
+  background-color: #1e3a8a;
+  align-items: center;
+  justify-content: center;
+}
+
+.btn-sync-txt {
+  font-size: 18px;
+  font-weight: bold;
+  color: #1c1302;
+}
+
+/* ==================== EMPTY SCREEN ==================== */
+.empty-screen {
+  width: 356px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+
+.empty-logo {
+  width: 92px;
+  height: 92px;
+  margin-bottom: 10px;
+}
+
+.empty-title {
+  font-size: 28px;
+  font-weight: bold;
+  color: #fbbf24;
+}
+
+.empty-desc {
+  width: 320px;
+  font-size: 18px;
+  color: #94a3b8;
+  text-align: center;
+  margin-top: 8px;
+  line-height: 24px;
+}
+
+.empty-status {
+  width: 310px;
+  font-size: 15px;
+  font-weight: bold;
+  color: #38bdf8;
+  text-align: center;
+  margin-top: 10px;
+  margin-bottom: 14px;
+  lines: 1;
+  text-overflow: ellipsis;
+}
+
+/* ==================== READER VIEW ==================== */
+.read-view {
+  width: 466px;
+  height: 466px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  padding-top: 22px;
+}
+
+.read-pill {
+  width: 280px;
+  height: 40px;
+  border-radius: 20px;
+  background-color: #161c28;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  padding-left: 14px;
+  padding-right: 14px;
+}
+
+.read-dot {
+  width: 11px;
+  height: 11px;
+  border-radius: 6px;
+  margin-right: 8px;
+}
+
+.read-title {
+  width: 192px;
+  font-size: 18px;
+  font-weight: bold;
+  color: #ffffff;
+  lines: 1;
+  text-overflow: ellipsis;
+}
+
+.read-count {
+  font-size: 14px;
+  font-weight: bold;
+  color: #94a3b8;
+}
+
+.read-scroll {
+  width: 368px;
+  height: 292px;
+  margin-top: 10px;
+  border-radius: 22px;
+  background-color: #111622;
+}
+
+.read-body-box {
+  width: 368px;
+  padding-left: 18px;
+  padding-right: 18px;
+  padding-top: 16px;
+  padding-bottom: 24px;
+  flex-direction: column;
+}
+
+.read-body-txt {
+  width: 332px;
+  color: #f1f5f9;
+}
+
+.read-list {
+  width: 368px;
+  height: 292px;
+  margin-top: 10px;
+}
+
+.chk-wrap {
+  width: 368px;
+  padding-top: 4px;
+  padding-bottom: 4px;
+  align-items: center;
+  justify-content: center;
+}
+
+.chk-row {
+  width: 360px;
+  border-radius: 16px;
+  background-color: #151c2a;
+  flex-direction: row;
+  align-items: flex-start;
+  padding-left: 14px;
+  padding-right: 14px;
+  padding-top: 12px;
+  padding-bottom: 12px;
+}
+
+.chk-row-done {
+  width: 360px;
+  border-radius: 16px;
+  background-color: #0e1e1a;
+  flex-direction: row;
+  align-items: flex-start;
+  padding-left: 14px;
+  padding-right: 14px;
+  padding-top: 12px;
+  padding-bottom: 12px;
+}
+
+.chk-box {
+  font-size: 24px;
+  color: #fbbf24;
+  margin-right: 10px;
+}
+
+.chk-box-done {
+  font-size: 24px;
+  color: #34d399;
+  margin-right: 10px;
+}
+
+.chk-txt {
+  width: 294px;
+  color: #f8fafc;
+}
+
+.chk-txt-done {
+  width: 294px;
+  color: #64748b;
+  text-decoration: line-through;
+}
+
+.ctrl-row {
+  width: 300px;
+  height: 46px;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 10px;
+}
+
+.ctrl-nav {
+  width: 56px;
+  height: 42px;
+  border-radius: 21px;
+  background-color: #1a2234;
+  align-items: center;
+  justify-content: center;
+}
+
+.ctrl-nav-txt {
+  font-size: 20px;
+  font-weight: bold;
+  color: #e2e8f0;
+}
+
+.ctrl-mid {
+  width: 82px;
+  height: 42px;
+  border-radius: 21px;
+  background-color: #162438;
+  align-items: center;
+  justify-content: center;
+}
+
+.ctrl-mid-txt {
+  font-size: 15px;
+  font-weight: bold;
+  color: #93c5fd;
+}
+
+.ctrl-font {
+  width: 82px;
+  height: 42px;
+  border-radius: 21px;
+  background-color: #2c2310;
+  align-items: center;
+  justify-content: center;
+}
+
+.ctrl-font-txt {
+  font-size: 15px;
+  font-weight: bold;
+  color: #fbbf24;
+}
+</style>
