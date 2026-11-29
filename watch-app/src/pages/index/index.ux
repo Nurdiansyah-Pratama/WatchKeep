@@ -329,107 +329,68 @@ export default {
     this.fontLabel = FONT_LABELS[this.fontIdx]
   },
 
-  // ==================== HYBRID SYNC (DIRECT HP :18767 + CLOUD FALLBACK) ====================
+  // ==================== CLOUD-FIRST SYNC (INSTANT DELETE, ZERO IP BLACKHOLE!) ====================
   startSync() {
     if (this.syncing) return
     this.buzz('short')
     this.syncing = true
-    this.syncStatus = 'Menghubungi HP...'
-
-    if (this.activeLocalIp) {
-      this.fetchDirect(this.activeLocalIp, true)
-    } else {
-      this.fetchCloud()
-    }
-  },
-
-  fetchDirect(ip, fallbackCloud) {
-    const self = this
-    fetch.fetch({
-      url: 'http://' + ip + ':' + this.localPort + '/notes',
-      method: 'GET',
-      responseType: 'text',
-      success: function(res) {
-        if (res && res.code >= 200 && res.code < 300) {
-          const obj = parseJsonSafe(res.data)
-          if (obj && obj.notes) {
-            self.activeLocalIp = ip
-            self.applySyncedPayload(obj, 'Direct HP')
-            return
-          }
-        }
-        if (fallbackCloud) {
-          self.activeLocalIp = ''
-          self.fetchCloud()
-        } else {
-          self.finishError('Gagal baca HP')
-        }
-      },
-      fail: function() {
-        if (fallbackCloud) {
-          self.activeLocalIp = ''
-          self.fetchCloud()
-        } else {
-          self.finishError('HP tidak merespons')
-        }
-      }
-    })
+    this.syncStatus = 'Menyinkronkan...'
+    this.fetchCloud()
   },
 
   fetchCloud() {
     const self = this
-    this.syncStatus = 'Mencari HP / Cloud...'
     fetch.fetch({
       url: RELAY_URL,
       method: 'GET',
+      header: { 'Cache-Control': 'no-cache' },
       responseType: 'text',
       success: function(res) {
         if (res && res.code >= 200 && res.code < 300) {
           const obj = parseJsonSafe(res.data)
-          if (obj && obj.notes) {
+          if (obj && Array.isArray(obj.notes)) {
             if (obj.port) self.localPort = Number(obj.port)
-            if (obj.ips && obj.ips.length > 0) {
-              self.probeLocalIps(obj.ips, 0, obj)
-            } else {
-              self.applySyncedPayload(obj, 'Cloud')
-            }
+            if (obj.ips && obj.ips.length > 0) self.activeLocalIp = String(obj.ips[0])
+            self.applySyncedPayload(obj, 'Cloud')
             return
           }
-          self.finishError('Belum ada catatan di HP')
+          // Empty or uninitialized key on cloud -> clear local notes cleanly
+          self.applySyncedPayload({ notes: [] }, 'Cloud')
+        } else if (self.activeLocalIp) {
+          self.fetchDirect(self.activeLocalIp)
         } else {
           self.finishError('Cloud HTTP ' + (res ? res.code : '?'))
         }
       },
       fail: function(err, code) {
-        self.finishError('Offline (' + code + ') · Cek BT/Internet')
+        if (self.activeLocalIp) {
+          self.fetchDirect(self.activeLocalIp)
+        } else {
+          self.finishError('Offline (' + code + ') · Cek BT/Internet')
+        }
       }
     })
   },
 
-  probeLocalIps(ips, idx, cloudObj) {
-    if (idx >= ips.length) {
-      this.applySyncedPayload(cloudObj, 'Cloud')
-      return
-    }
+  fetchDirect(ip) {
     const self = this
-    const ip = String(ips[idx])
+    this.syncStatus = 'Mencoba HP lokal...'
     fetch.fetch({
-      url: 'http://' + ip + ':' + this.localPort + '/notes',
+      url: 'http://' + ip + ':' + this.localPort + '/notes?t=' + Date.now(),
       method: 'GET',
       responseType: 'text',
       success: function(res) {
         if (res && res.code >= 200 && res.code < 300) {
-          const directObj = parseJsonSafe(res.data)
-          if (directObj && directObj.notes) {
-            self.activeLocalIp = ip
-            self.applySyncedPayload(directObj, 'Direct HP')
+          const obj = parseJsonSafe(res.data)
+          if (obj && Array.isArray(obj.notes)) {
+            self.applySyncedPayload(obj, 'Direct HP')
             return
           }
         }
-        self.probeLocalIps(ips, idx + 1, cloudObj)
+        self.finishError('Gagal sinkron dari HP')
       },
-      fail: function() {
-        self.probeLocalIps(ips, idx + 1, cloudObj)
+      fail: function(err, code) {
+        self.finishError('Offline (' + code + ') · Buka WatchKeep HP')
       }
     })
   },
@@ -437,7 +398,7 @@ export default {
   applySyncedPayload(obj, via) {
     // Prune check states of deleted notes
     const validIds = {}
-    const arr = obj.notes || []
+    const arr = (obj && Array.isArray(obj.notes)) ? obj.notes : []
     for (let i = 0; i < arr.length; i++) {
       if (arr[i] && arr[i].id) validIds[String(arr[i].id)] = true
     }
@@ -448,10 +409,20 @@ export default {
     this.checks = nextChecks
 
     this.setNotesArray(arr)
+    if (this.notes.length === 0) {
+      this.curIndex = 0
+      this.curId = ''
+      this.curTitle = ''
+      this.curBody = ''
+      this.curCheckRows = []
+      this.mode = 'list'
+    }
     this.saveLocal()
     this.syncing = false
     this.buzz('long')
-    this.syncStatus = 'Tersinkron (' + this.notes.length + ' · ' + via + ')'
+    this.syncStatus = this.notes.length === 0
+      ? ('Kosong · 0 catatan (' + via + ')')
+      : ('Tersinkron (' + this.notes.length + ' · ' + via + ')')
     if (this.mode === 'read') {
       if (this.notes.length === 0) this.mode = 'list'
       else this.bindCurrentNote()
