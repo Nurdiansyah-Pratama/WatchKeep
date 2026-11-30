@@ -1,15 +1,18 @@
 package com.watchkeep.app;
 
 import android.content.Context;
+import android.graphics.Bitmap;
 import android.util.Log;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.Inet4Address;
@@ -26,7 +29,10 @@ import java.util.concurrent.Executors;
 public final class KeepStore {
     private static final String TAG = "WatchKeepStore";
     public static final int MAX_NOTES = 30;
-    public static final int MAX_BODY_CHARS = 3500;
+    public static final int MAX_BODY_CHARS = 4000;
+    public static final int MATH_WIDTH = 368;
+    public static final int MATH_SLICE_MAX_H = 360;
+    public static final int MATH_MAX_SLICES = 6;
 
     public static final String[] COLORS = new String[]{
             "#FBBF24", // Amber (Keep classic)
@@ -37,12 +43,49 @@ public final class KeepStore {
             "#94A3B8"  // Slate
     };
 
+    public static final class MathPage {
+        public int index;
+        public int w;
+        public int h;
+        public String cloudUrl;
+
+        public MathPage(int idx, int w, int h, String url) {
+            this.index = idx;
+            this.w = w;
+            this.h = h;
+            this.cloudUrl = url != null ? url : "";
+        }
+
+        public JSONObject toJson() {
+            JSONObject o = new JSONObject();
+            try {
+                o.put("i", index);
+                o.put("w", w);
+                o.put("h", h);
+                o.put("u", cloudUrl != null ? cloudUrl : "");
+            } catch (Throwable ignored) {}
+            return o;
+        }
+
+        public static MathPage fromJson(JSONObject o) {
+            return new MathPage(
+                    o.optInt("i", 0),
+                    o.optInt("w", MATH_WIDTH),
+                    o.optInt("h", 240),
+                    o.optString("u", "")
+            );
+        }
+    }
+
     public static final class NoteItem {
         public String id;
         public String title;
         public String body;
         public String color;
         public boolean checklist;
+        public boolean mathMode;
+        public int mathRev;
+        public List<MathPage> pages = new ArrayList<>();
         public boolean pinned;
         public long updatedAt;
 
@@ -54,6 +97,13 @@ public final class KeepStore {
                 o.put("body", body);
                 o.put("color", color);
                 o.put("checklist", checklist);
+                o.put("math", mathMode);
+                o.put("mathRev", mathRev);
+                JSONArray pArr = new JSONArray();
+                if (pages != null) {
+                    for (MathPage mp : pages) pArr.put(mp.toJson());
+                }
+                o.put("pages", pArr);
                 o.put("pinned", pinned);
                 o.put("updatedAt", updatedAt);
             } catch (Throwable ignored) {}
@@ -67,6 +117,16 @@ public final class KeepStore {
             n.body = o.optString("body", "");
             n.color = o.optString("color", COLORS[0]);
             n.checklist = o.optBoolean("checklist", false);
+            n.mathMode = o.optBoolean("math", false);
+            n.mathRev = o.optInt("mathRev", 0);
+            n.pages = new ArrayList<>();
+            JSONArray pArr = o.optJSONArray("pages");
+            if (pArr != null) {
+                for (int i = 0; i < pArr.length(); i++) {
+                    JSONObject po = pArr.optJSONObject(i);
+                    if (po != null) n.pages.add(MathPage.fromJson(po));
+                }
+            }
             n.pinned = o.optBoolean("pinned", false);
             n.updatedAt = o.optLong("updatedAt", System.currentTimeMillis());
             return n;
@@ -98,6 +158,38 @@ public final class KeepStore {
             initialized = true;
         }
         syncToCloudAsync();
+    }
+
+    public static boolean looksLikeLatex(String text) {
+        if (text == null || text.isEmpty()) return false;
+        return text.contains("$$")
+                || text.contains("\\[")
+                || text.contains("\\(")
+                || text.contains("\\frac")
+                || text.contains("\\sqrt")
+                || text.contains("\\int")
+                || text.contains("\\sum")
+                || text.contains("\\lim")
+                || text.contains("\\begin{")
+                || (text.indexOf('$') >= 0 && text.indexOf('$') != text.lastIndexOf('$'));
+    }
+
+    public static File getMathSliceFile(String noteId, int pageIdx) {
+        return new File(keepDir, "math_" + noteId + "_" + pageIdx + ".jpg");
+    }
+
+    public static byte[] getMathImageBytes(String key) {
+        if (key == null || key.contains("..") || key.contains("/")) return null;
+        File f = new File(keepDir, "math_" + key + ".jpg");
+        if (!f.exists()) return null;
+        return readFileBytes(f);
+    }
+
+    private static void deleteMathFilesLocked(String noteId) {
+        for (int i = 0; i < 12; i++) {
+            File f = getMathSliceFile(noteId, i);
+            if (f.exists()) f.delete();
+        }
     }
 
     private static void loadFromDiskLocked() {
@@ -148,14 +240,43 @@ public final class KeepStore {
         notes.addAll(normalList);
     }
 
-    public static NoteItem addNote(String title, String body, String color, boolean checklist, boolean pinned) {
+    // Slice a tall rendered KaTeX bitmap (width = 368px) into clean vertical Watch S4 slices!
+    public static List<Bitmap> sliceMathBitmap(Bitmap fullBmp) {
+        List<Bitmap> slices = new ArrayList<>();
+        if (fullBmp == null || fullBmp.getWidth() <= 0 || fullBmp.getHeight() <= 0) return slices;
+
+        Bitmap scaled = fullBmp;
+        if (fullBmp.getWidth() != MATH_WIDTH) {
+            int newH = Math.max(80, Math.round(fullBmp.getHeight() * ((float) MATH_WIDTH / fullBmp.getWidth())));
+            scaled = Bitmap.createScaledBitmap(fullBmp, MATH_WIDTH, newH, true);
+        }
+
+        int totalH = scaled.getHeight();
+        int y = 0;
+        while (y < totalH && slices.size() < MATH_MAX_SLICES) {
+            int h = Math.min(MATH_SLICE_MAX_H, totalH - y);
+            if (h < 20 && !slices.isEmpty()) break;
+            Bitmap piece = Bitmap.createBitmap(scaled, 0, y, MATH_WIDTH, h);
+            slices.add(piece);
+            y += h;
+        }
+        return slices;
+    }
+
+    public static NoteItem addNote(
+            String title,
+            String body,
+            String color,
+            boolean checklist,
+            boolean mathMode,
+            boolean pinned,
+            List<Bitmap> mathSlices) {
         String cleanBody = body == null ? "" : body.trim();
         if (cleanBody.length() > MAX_BODY_CHARS) cleanBody = cleanBody.substring(0, MAX_BODY_CHARS);
         String cleanTitle = title == null ? "" : title.trim();
         if (cleanTitle.isEmpty()) {
-            // Auto-derive title from first line of body if left empty
-            String firstLine = cleanBody.split("\\r?\\n")[0].trim();
-            cleanTitle = firstLine.isEmpty() ? "Catatan Baru" : firstLine;
+            String firstLine = cleanBody.split("\\r?\\n")[0].replace("$", "").replace("#", "").trim();
+            cleanTitle = firstLine.isEmpty() ? (mathMode ? "Rumus LaTeX" : "Catatan Baru") : firstLine;
         }
         if (cleanTitle.length() > 36) cleanTitle = cleanTitle.substring(0, 36);
 
@@ -164,33 +285,62 @@ public final class KeepStore {
         n.title = cleanTitle;
         n.body = cleanBody;
         n.color = (color == null || color.isEmpty()) ? COLORS[0] : color;
-        n.checklist = checklist;
+        n.checklist = !mathMode && checklist;
+        n.mathMode = mathMode && mathSlices != null && !mathSlices.isEmpty();
+        n.mathRev = n.mathMode ? 1 : 0;
         n.pinned = pinned;
         n.updatedAt = System.currentTimeMillis();
 
+        final List<byte[]> jpegList = new ArrayList<>();
         synchronized (LOCK) {
+            if (n.mathMode) {
+                for (int i = 0; i < mathSlices.size(); i++) {
+                    Bitmap bmp = mathSlices.get(i);
+                    byte[] jpg = compressJpeg(bmp, 90);
+                    writeFileBytes(getMathSliceFile(n.id, i), jpg);
+                    jpegList.add(jpg);
+                    n.pages.add(new MathPage(i, bmp.getWidth(), bmp.getHeight(), ""));
+                }
+            }
             notes.add(0, n);
             sortPinnedLocked();
             while (notes.size() > MAX_NOTES) {
-                notes.remove(notes.size() - 1);
+                NoteItem dropped = notes.remove(notes.size() - 1);
+                deleteMathFilesLocked(dropped.id);
             }
             manifestRev++;
             saveToDiskLocked();
         }
         notifyUi();
-        syncToCloudAsync();
+        if (n.mathMode && !jpegList.isEmpty()) {
+            uploadMathSlicesAndSyncAsync(n.id, n.mathRev, jpegList);
+        } else {
+            syncToCloudAsync();
+        }
         return n;
     }
 
-    public static void updateNote(String id, String title, String body, String color, boolean checklist, boolean pinned) {
+    public static void updateNote(
+            String id,
+            String title,
+            String body,
+            String color,
+            boolean checklist,
+            boolean mathMode,
+            boolean pinned,
+            List<Bitmap> mathSlices) {
         String cleanBody = body == null ? "" : body.trim();
         if (cleanBody.length() > MAX_BODY_CHARS) cleanBody = cleanBody.substring(0, MAX_BODY_CHARS);
         String cleanTitle = title == null ? "" : title.trim();
         if (cleanTitle.isEmpty()) {
-            String firstLine = cleanBody.split("\\r?\\n")[0].trim();
+            String firstLine = cleanBody.split("\\r?\\n")[0].replace("$", "").replace("#", "").trim();
             cleanTitle = firstLine.isEmpty() ? "Catatan" : firstLine;
         }
         if (cleanTitle.length() > 36) cleanTitle = cleanTitle.substring(0, 36);
+
+        final List<byte[]> jpegList = new ArrayList<>();
+        int newMathRev = 0;
+        boolean uploadSlices = false;
 
         synchronized (LOCK) {
             for (NoteItem n : notes) {
@@ -198,9 +348,29 @@ public final class KeepStore {
                     n.title = cleanTitle;
                     n.body = cleanBody;
                     n.color = (color == null || color.isEmpty()) ? n.color : color;
-                    n.checklist = checklist;
+                    n.checklist = !mathMode && checklist;
                     n.pinned = pinned;
                     n.updatedAt = System.currentTimeMillis();
+
+                    if (mathMode && mathSlices != null && !mathSlices.isEmpty()) {
+                        deleteMathFilesLocked(n.id);
+                        n.mathMode = true;
+                        n.mathRev = Math.max(1, n.mathRev + 1);
+                        newMathRev = n.mathRev;
+                        n.pages.clear();
+                        for (int i = 0; i < mathSlices.size(); i++) {
+                            Bitmap bmp = mathSlices.get(i);
+                            byte[] jpg = compressJpeg(bmp, 90);
+                            writeFileBytes(getMathSliceFile(n.id, i), jpg);
+                            jpegList.add(jpg);
+                            n.pages.add(new MathPage(i, bmp.getWidth(), bmp.getHeight(), ""));
+                        }
+                        uploadSlices = true;
+                    } else if (!mathMode) {
+                        deleteMathFilesLocked(n.id);
+                        n.mathMode = false;
+                        n.pages.clear();
+                    }
                     break;
                 }
             }
@@ -209,7 +379,11 @@ public final class KeepStore {
             saveToDiskLocked();
         }
         notifyUi();
-        syncToCloudAsync();
+        if (uploadSlices) {
+            uploadMathSlicesAndSyncAsync(id, newMathRev, jpegList);
+        } else {
+            syncToCloudAsync();
+        }
     }
 
     public static void moveNote(String id, int delta) {
@@ -238,6 +412,7 @@ public final class KeepStore {
                     break;
                 }
             }
+            deleteMathFilesLocked(id);
             manifestRev++;
             saveToDiskLocked();
         }
@@ -268,40 +443,142 @@ public final class KeepStore {
         return root.toString();
     }
 
+    private static void uploadMathSlicesAndSyncAsync(final String noteId, final int expectedRev, final List<byte[]> jpegs) {
+        netExec.execute(new Runnable() {
+            @Override
+            public void run() {
+                cloudStatus = "Mengunggah gambar rumus (" + jpegs.size() + " hal)...";
+                notifyUi();
+                for (int i = 0; i < jpegs.size(); i++) {
+                    String url = uploadImageToUguu(jpegs.get(i), "math_" + noteId + "_" + i + ".jpg");
+                    if (url != null && url.startsWith("https://")) {
+                        synchronized (LOCK) {
+                            for (NoteItem n : notes) {
+                                if (n.id.equals(noteId) && n.mathRev == expectedRev && i < n.pages.size()) {
+                                    n.pages.get(i).cloudUrl = url;
+                                    break;
+                                }
+                            }
+                            saveToDiskLocked();
+                        }
+                    }
+                }
+                pushManifestNow();
+            }
+        });
+    }
+
     public static void syncToCloudAsync() {
         netExec.execute(new Runnable() {
             @Override
             public void run() {
-                HttpURLConnection conn = null;
-                try {
-                    String json = buildPayloadJson();
-                    conn = (HttpURLConnection) new URL(KeepConfig.RELAY_URL).openConnection();
-                    conn.setRequestMethod("POST");
-                    conn.setConnectTimeout(8000);
-                    conn.setReadTimeout(8000);
-                    conn.setDoOutput(true);
-                    conn.setRequestProperty("Content-Type", "text/plain");
-                    conn.setRequestProperty("User-Agent", "WatchKeep/1.0");
-                    byte[] payload = json.getBytes(StandardCharsets.UTF_8);
-                    conn.setFixedLengthStreamingMode(payload.length);
-                    OutputStream os = conn.getOutputStream();
-                    os.write(payload);
-                    os.flush();
-                    os.close();
-                    int code = conn.getResponseCode();
-                    cloudOk = (code >= 200 && code < 300);
-                    cloudStatus = cloudOk ? "Siap Sync (Direct + Cloud OK)" : "Direct HP OK · Cloud HTTP " + code;
-                    Log.i(TAG, "Keep push -> HTTP " + code);
-                } catch (Throwable t) {
-                    cloudOk = false;
-                    cloudStatus = "Direct HP OK · Cloud offline";
-                    Log.w(TAG, "Keep push failed: " + t.getMessage());
-                } finally {
-                    if (conn != null) conn.disconnect();
-                    notifyUi();
+                // Ensure any math page missing cloudUrl gets uploaded cleanly
+                List<NoteItem> snap = getNotesSnapshot();
+                for (NoteItem n : snap) {
+                    if (n.mathMode && n.pages != null) {
+                        for (int i = 0; i < n.pages.size(); i++) {
+                            MathPage mp = n.pages.get(i);
+                            if (mp.cloudUrl == null || mp.cloudUrl.isEmpty()) {
+                                byte[] bytes = readFileBytes(getMathSliceFile(n.id, i));
+                                if (bytes != null && bytes.length > 0) {
+                                    String url = uploadImageToUguu(bytes, "math_" + n.id + "_" + i + ".jpg");
+                                    if (url != null && url.startsWith("https://")) {
+                                        synchronized (LOCK) {
+                                            for (NoteItem cur : notes) {
+                                                if (cur.id.equals(n.id) && i < cur.pages.size()) {
+                                                    cur.pages.get(i).cloudUrl = url;
+                                                    break;
+                                                }
+                                            }
+                                            saveToDiskLocked();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
+                pushManifestNow();
             }
         });
+    }
+
+    private static void pushManifestNow() {
+        HttpURLConnection conn = null;
+        try {
+            String json = buildPayloadJson();
+            conn = (HttpURLConnection) new URL(KeepConfig.RELAY_URL).openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(8000);
+            conn.setReadTimeout(8000);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "text/plain");
+            conn.setRequestProperty("User-Agent", "WatchKeep/1.1");
+            byte[] payload = json.getBytes(StandardCharsets.UTF_8);
+            conn.setFixedLengthStreamingMode(payload.length);
+            OutputStream os = conn.getOutputStream();
+            os.write(payload);
+            os.flush();
+            os.close();
+            int code = conn.getResponseCode();
+            cloudOk = (code >= 200 && code < 300);
+            cloudStatus = cloudOk ? "Siap Sync (Direct + Cloud OK)" : "Direct HP OK · Cloud HTTP " + code;
+            Log.i(TAG, "Keep push -> HTTP " + code);
+        } catch (Throwable t) {
+            cloudOk = false;
+            cloudStatus = "Direct HP OK · Cloud offline";
+            Log.w(TAG, "Keep push failed: " + t.getMessage());
+        } finally {
+            if (conn != null) conn.disconnect();
+            notifyUi();
+        }
+    }
+
+    private static String uploadImageToUguu(byte[] imgBytes, String filename) {
+        HttpURLConnection conn = null;
+        try {
+            String boundary = "----WatchKeepMath" + System.currentTimeMillis();
+            ByteArrayOutputStream body = new ByteArrayOutputStream();
+            String head = "--" + boundary + "\r\n"
+                    + "Content-Disposition: form-data; name=\"files[]\"; filename=\"" + filename + "\"\r\n"
+                    + "Content-Type: image/jpeg\r\n\r\n";
+            String tail = "\r\n--" + boundary + "--\r\n";
+            body.write(head.getBytes(StandardCharsets.UTF_8));
+            body.write(imgBytes);
+            body.write(tail.getBytes(StandardCharsets.UTF_8));
+            byte[] payload = body.toByteArray();
+
+            conn = (HttpURLConnection) new URL(KeepConfig.CLOUD_UPLOAD_URL).openConnection();
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(8000);
+            conn.setReadTimeout(12000);
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
+            conn.setRequestProperty("User-Agent", "WatchKeep/1.1");
+            conn.setFixedLengthStreamingMode(payload.length);
+            OutputStream os = conn.getOutputStream();
+            os.write(payload);
+            os.flush();
+            os.close();
+            int code = conn.getResponseCode();
+            if (code >= 200 && code < 300) {
+                BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8));
+                StringBuilder sb = new StringBuilder();
+                String line;
+                while ((line = br.readLine()) != null) sb.append(line);
+                br.close();
+                String resp = sb.toString().trim();
+                if (resp.startsWith("https://")) {
+                    Log.i(TAG, "Math slice uploaded: " + resp);
+                    return resp;
+                }
+            }
+        } catch (Throwable t) {
+            Log.w(TAG, "Math slice upload err: " + t.getMessage());
+        } finally {
+            if (conn != null) conn.disconnect();
+        }
+        return "";
     }
 
     public static List<String> getLocalIpv4s() {
@@ -341,6 +618,12 @@ public final class KeepStore {
         if (cb != null) cb.run();
     }
 
+    private static byte[] compressJpeg(Bitmap bmp, int quality) {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        bmp.compress(Bitmap.CompressFormat.JPEG, quality, baos);
+        return baos.toByteArray();
+    }
+
     private static byte[] readFileBytes(File f) {
         try {
             FileInputStream fis = new FileInputStream(f);
@@ -352,6 +635,17 @@ public final class KeepStore {
             return baos.toByteArray();
         } catch (Throwable t) {
             return null;
+        }
+    }
+
+    private static void writeFileBytes(File f, byte[] data) {
+        try {
+            FileOutputStream fos = new FileOutputStream(f);
+            fos.write(data);
+            fos.flush();
+            fos.close();
+        } catch (Throwable t) {
+            Log.e(TAG, "writeFileBytes failed: " + t.getMessage());
         }
     }
 }

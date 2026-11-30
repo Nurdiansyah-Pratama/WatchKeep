@@ -1,0 +1,244 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+<link rel="stylesheet" href="katex.min.css" />
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 100%;
+    max-width: 100%;
+    background: #0d121d;
+    color: #f8fafc;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    font-size: 16px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    overflow-x: hidden;
+  }
+  #content {
+    width: 100%;
+    max-width: 100%;
+    padding: 14px 14px 20px 14px;
+    word-wrap: break-word;
+    overflow-wrap: break-word;
+  }
+  p { margin-bottom: 9px; }
+  h1, h2, h3 {
+    color: #fbbf24;
+    font-weight: 700;
+    margin: 9px 0 7px 0;
+    line-height: 1.3;
+  }
+  h1 { font-size: 19px; }
+  h2 { font-size: 17px; }
+  h3 { font-size: 16px; }
+  strong { color: #ffffff; font-weight: 700; }
+  em { color: #cbd5e1; }
+  code {
+    background: #1e293b;
+    color: #38bdf8;
+    padding: 2px 6px;
+    border-radius: 6px;
+    font-family: monospace;
+    font-size: 16px;
+  }
+  ul { padding-left: 20px; margin-bottom: 10px; }
+  li { margin-bottom: 5px; }
+  hr { border: none; border-top: 1px solid #263147; margin: 12px 0; }
+  /* Gemini / ChatGPT style dark formula block */
+  .katex-display {
+    display: block;
+    margin: 12px 0 !important;
+    padding: 12px 10px;
+    background: #151d2e;
+    border: 1px solid #2a3954;
+    border-left: 4px solid #fbbf24;
+    border-radius: 14px;
+    overflow-x: hidden;
+    text-align: center;
+  }
+  .katex {
+    color: #ffffff;
+    font-size: 1.08em;
+  }
+  .katex .frac-line {
+    border-bottom-width: 1.6px !important;
+    min-height: 1.6px !important;
+  }
+  .katex .sqrt .sqrt-line {
+    border-bottom-width: 1.4px !important;
+  }
+  .katex-display > .katex {
+    max-width: 100%;
+    white-space: normal;
+  }
+</style>
+<script src="katex.min.js"></script>
+<script src="auto-render.min.js"></script>
+</head>
+<body>
+<div id="content"></div>
+<script>
+  function escapeHtml(s) {
+    return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  function formatRichText(raw) {
+    if (!raw) return '<p style="color:#64748b">(Kosong)</p>';
+    // Protect math blocks from markdown replacement
+    var placeholders = [];
+    function hold(m) {
+      var idx = placeholders.length;
+      placeholders.push(m);
+      return '@@MATH' + idx + '@@';
+    }
+    var txt = String(raw).replace(/\r\n/g, '\n');
+    txt = txt.replace(/\$\$[\s\S]*?\$\$/g, hold);
+    txt = txt.replace(/\\\[[\s\S]*?\\\]/g, hold);
+    txt = txt.replace(/\\\([\s\S]*?\\\)/g, hold);
+    txt = txt.replace(/\$(?!\s)([^\$\n]+?)(?!\s)\$/g, hold);
+
+    // Lightweight Markdown formatting (headings, bold, bullet list, code)
+    var lines = txt.split('\n');
+    var html = [];
+    var inList = false;
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i];
+      var t = line.trim();
+      if (!t) {
+        if (inList) { html.push('</ul>'); inList = false; }
+        continue;
+      }
+      var esc = escapeHtml(t);
+      esc = esc.replace(/`([^`]+)`/g, '<code>$1</code>');
+      esc = esc.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+      esc = esc.replace(/\*([^*]+)\*/g, '<em>$1</em>');
+
+      if (t.indexOf('### ') === 0) {
+        if (inList) { html.push('</ul>'); inList = false; }
+        html.push('<h3>' + esc.slice(4) + '</h3>');
+      } else if (t.indexOf('## ') === 0) {
+        if (inList) { html.push('</ul>'); inList = false; }
+        html.push('<h2>' + esc.slice(3) + '</h2>');
+      } else if (t.indexOf('# ') === 0) {
+        if (inList) { html.push('</ul>'); inList = false; }
+        html.push('<h1>' + esc.slice(2) + '</h1>');
+      } else if (t === '---' || t === '***') {
+        if (inList) { html.push('</ul>'); inList = false; }
+        html.push('<hr/>');
+      } else if (t.indexOf('- ') === 0 || t.indexOf('* ') === 0) {
+        if (!inList) { html.push('<ul>'); inList = true; }
+        html.push('<li>' + esc.slice(2) + '</li>');
+      } else {
+        if (inList) { html.push('</ul>'); inList = false; }
+        html.push('<p>' + esc + '</p>');
+      }
+    }
+    if (inList) html.push('</ul>');
+
+    var out = html.join('\n');
+    for (var j = 0; j < placeholders.length; j++) {
+      var safeMath = escapeHtml(placeholders[j]);
+      out = out.replace('@@MATH' + j + '@@', function() { return safeMath; });
+    }
+    return out;
+  }
+
+  // Auto-shrink any extra-wide display formula OR inline-formula paragraph so NOTHING clips off 368px!
+  function fitWideFormulas() {
+    var blocks = document.querySelectorAll('.katex-display');
+    for (var i = 0; i < blocks.length; i++) {
+      var box = blocks[i];
+      var inner = box.querySelector('.katex-html');
+      if (!inner) continue;
+      inner.style.transform = '';
+      var avail = box.clientWidth - 18;
+      var actual = inner.scrollWidth;
+      if (actual > avail && avail > 80) {
+        var ratio = Math.max(0.50, avail / actual);
+        inner.style.transformOrigin = 'left center';
+        inner.style.display = 'inline-block';
+        inner.style.transform = 'scale(' + ratio.toFixed(3) + ')';
+        box.style.textAlign = 'left';
+      }
+    }
+    // Also shrink any wide <p> or <li> containing inline matrices/fractions
+    var rootEl = document.getElementById('content');
+    var availP = Math.max(180, (rootEl ? rootEl.clientWidth : 300) - 28);
+    var paras = document.querySelectorAll('#content p, #content li');
+    for (var j = 0; j < paras.length; j++) {
+      var p = paras[j];
+      if (p.querySelector('.katex-display')) continue;
+      p.style.transform = '';
+      p.style.width = '';
+      p.style.display = '';
+      var maxW = p.scrollWidth;
+      var ks = p.querySelectorAll('.katex');
+      var pLeft = p.getBoundingClientRect().left;
+      for (var m = 0; m < ks.length; m++) {
+        var r = ks[m].getBoundingClientRect().right - pLeft;
+        if (r > maxW) maxW = r;
+      }
+      if (maxW > availP + 2) {
+        var ratioP = Math.max(0.55, availP / maxW);
+        p.style.display = 'inline-block';
+        p.style.transformOrigin = 'left top';
+        p.style.transform = 'scale(' + ratioP.toFixed(3) + ')';
+        p.style.width = Math.ceil(maxW + 6) + 'px';
+      }
+    }
+  }
+
+  function reportHeight() {
+    var root = document.getElementById('content');
+    fitWideFormulas();
+    var rectH = root.getBoundingClientRect ? Math.ceil(root.getBoundingClientRect().height) : 0;
+    var h = Math.max(120, Math.ceil(root.scrollHeight), rectH) + 28;
+    if (window.AndroidBridge && window.AndroidBridge.onRendered) {
+      window.AndroidBridge.onRendered(h);
+    }
+    return h;
+  }
+
+  window.renderNote = function(rawText, accentColor) {
+    var root = document.getElementById('content');
+    root.innerHTML = formatRichText(rawText);
+    try {
+      renderMathInElement(root, {
+        delimiters: [
+          { left: '$$', right: '$$', display: true },
+          { left: '\\[', right: '\\]', display: true },
+          { left: '\\(', right: '\\)', display: false },
+          { left: '$', right: '$', display: false }
+        ],
+        throwOnError: false,
+        strict: false
+      });
+    } catch (e) {}
+
+    if (accentColor) {
+      var boxes = document.querySelectorAll('.katex-display');
+      for (var i = 0; i < boxes.length; i++) {
+        boxes[i].style.borderLeftColor = accentColor;
+      }
+      var heads = document.querySelectorAll('h1,h2,h3');
+      for (var k = 0; k < heads.length; k++) {
+        heads[k].style.color = accentColor;
+      }
+    }
+
+    var h = reportHeight();
+    // Re-measure after KaTeX .woff2 fonts settle so tall matrices/integrals NEVER clip at bottom!
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(function() {
+        setTimeout(reportHeight, 50);
+      });
+    }
+    setTimeout(reportHeight, 220);
+    return h;
+  };
+</script>
+</body>
+</html>

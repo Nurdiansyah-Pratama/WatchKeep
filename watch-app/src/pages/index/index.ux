@@ -7,7 +7,16 @@
         <text class="list-sub">{{ syncStatus }}</text>
       </div>
 
-      <list class="note-list" if="{{ notes.length > 0 }}">
+      <list
+        id="noteList"
+        class="note-list"
+        if="{{ notes.length > 0 }}"
+        bounces="true"
+        focusable="true"
+        autofocus="true"
+        onscroll="onAnyScroll"
+        onkey="onCrownKey"
+      >
         <list-item type="note" class="note-row-wrap" for="{{ (idx, it) in notes }}">
           <div class="note-card" onclick="openNote(idx)">
             <div class="color-bar" style="background-color: {{ it.color }};"></div>
@@ -30,7 +39,7 @@
       <div class="empty-screen" if="{{ notes.length === 0 }}">
         <image class="empty-logo" src="/common/logo.png"></image>
         <text class="empty-title">WatchKeep</text>
-        <text class="empty-desc">Tulis catatan di aplikasi WatchKeep HP lalu tekan SYNC untuk simpan offline di jam.</text>
+        <text class="empty-desc">Tulis catatan, checklist, atau rumus LaTeX di WatchKeep HP lalu tekan SYNC.</text>
         <text class="empty-status">{{ syncStatus }}</text>
         <div class="{{ syncing ? 'btn-syncing' : 'btn-sync' }}" onclick="startSync">
           <text class="btn-sync-txt">{{ syncing ? 'MENSINKRON...' : 'SYNC DARI HP' }}</text>
@@ -38,7 +47,7 @@
       </div>
     </div>
 
-    <!-- ==================== VIEW 2: NOTE READER & CHECKLIST ==================== -->
+    <!-- ==================== VIEW 2: NOTE / CHECKLIST / LATEX MATH READER ==================== -->
     <div class="read-view" if="{{ mode === 'read' }}">
       <!-- Top Title Pill -->
       <div class="read-pill" onclick="backToList">
@@ -47,8 +56,39 @@
         <text class="read-count">{{ curIndex + 1 }}/{{ notes.length }}</text>
       </div>
 
-      <!-- Scrollable Reading / Checklist Area -->
-      <list class="read-list" if="{{ curChecklist }}">
+      <!-- 2A: Rendered KaTeX LaTeX Formula Slices (100% Offline, Scrollable with Touch & Crown!) -->
+      <scroll
+        id="mathScroll"
+        class="read-scroll"
+        scroll-y="true"
+        bounces="true"
+        focusable="true"
+        autofocus="true"
+        onscroll="onAnyScroll"
+        onkey="onCrownKey"
+        if="{{ curShowMath }}"
+      >
+        <div class="math-stack">
+          <image
+            class="math-slice"
+            for="{{ (pIdx, pg) in curMathPages }}"
+            src="{{ pg.uri }}"
+            style="height: {{ pg.h }}px;"
+          ></image>
+        </div>
+      </scroll>
+
+      <!-- 2B: Interactive Offline Checklist (Scrollable with Touch & Crown!) -->
+      <list
+        id="checkList"
+        class="read-list"
+        bounces="true"
+        focusable="true"
+        autofocus="true"
+        onscroll="onAnyScroll"
+        onkey="onCrownKey"
+        if="{{ !curShowMath && curChecklist }}"
+      >
         <list-item type="chk" class="chk-wrap" for="{{ (lIdx, row) in curCheckRows }}">
           <div class="{{ row.done ? 'chk-row-done' : 'chk-row' }}" onclick="toggleCheck(lIdx)">
             <text class="{{ row.done ? 'chk-box-done' : 'chk-box' }}">{{ row.done ? '☑' : '☐' }}</text>
@@ -57,13 +97,24 @@
         </list-item>
       </list>
 
-      <scroll class="read-scroll" scroll-y="true" if="{{ !curChecklist }}">
+      <!-- 2C: Plain Scrollable Text Reader (Touch & Crown!) -->
+      <scroll
+        id="textScroll"
+        class="read-scroll"
+        scroll-y="true"
+        bounces="true"
+        focusable="true"
+        autofocus="true"
+        onscroll="onAnyScroll"
+        onkey="onCrownKey"
+        if="{{ !curShowMath && !curChecklist }}"
+      >
         <div class="read-body-box">
           <text class="read-body-txt" style="font-size: {{ fontSize }}px; line-height: {{ lineHeight }}px;">{{ curBody }}</text>
         </div>
       </scroll>
 
-      <!-- Bottom Controls: PREV | LIST | Aa | NEXT -->
+      <!-- Bottom Controls: PREV | LIST | RUMUS/Aa | NEXT -->
       <div class="ctrl-row">
         <div class="ctrl-nav" onclick="prevNote">
           <text class="ctrl-nav-txt">◀</text>
@@ -71,7 +122,10 @@
         <div class="ctrl-mid" onclick="backToList">
           <text class="ctrl-mid-txt">LIST</text>
         </div>
-        <div class="ctrl-font" onclick="cycleFontSize">
+        <div class="ctrl-font" if="{{ curHasMath }}" onclick="toggleMathView">
+          <text class="ctrl-font-txt">{{ curShowMath ? 'TEKS' : 'RUMUS' }}</text>
+        </div>
+        <div class="ctrl-font" if="{{ !curHasMath }}" onclick="cycleFontSize">
           <text class="ctrl-font-txt">{{ fontLabel }}</text>
         </div>
         <div class="ctrl-nav" onclick="nextNote">
@@ -84,11 +138,13 @@
 
 <script>
 import fetch from '@system.fetch'
+import request from '@system.request'
 import storage from '@system.storage'
+import file from '@system.file'
 import vibrator from '@system.vibrator'
 import { RELAY_URL, LOCAL_PORT } from '../../config'
 
-const STORAGE_KEY = 'watchkeep_data_v1'
+const STORAGE_KEY = 'watchkeep_data_v2'
 const FONT_SIZES = [20, 24, 28]
 const FONT_LABELS = ['Aa S', 'Aa M', 'Aa L']
 
@@ -105,6 +161,9 @@ function parseJsonSafe(raw) {
 }
 
 function makePreview(note, checkMap) {
+  if (note.math && note.localPages && note.localPages.length > 0) {
+    return 'Rumus LaTeX · ' + note.localPages.length + ' hal · Offline ✓'
+  }
   const body = String(note.body || '').trim()
   if (!body) return '(Catatan kosong)'
   if (note.checklist) {
@@ -125,9 +184,9 @@ function makePreview(note, checkMap) {
 
 export default {
   private: {
-    mode: 'list', // 'list' | 'read'
+    mode: 'list',
     notes: [],
-    checks: {},   // { noteId: { "0": true, ... } }
+    checks: {},
     curIndex: 0,
     curId: '',
     curTitle: '',
@@ -135,18 +194,88 @@ export default {
     curColor: '#fbbf24',
     curChecklist: false,
     curCheckRows: [],
+    curHasMath: false,
+    curShowMath: false,
+    curMathPages: [],
     fontIdx: 1,
     fontSize: 24,
-    lineHeight: 32,
+    lineHeight: 33,
     fontLabel: 'Aa M',
     activeLocalIp: '',
     localPort: LOCAL_PORT || 18767,
     syncing: false,
-    syncStatus: 'Tersimpan offline · Tap SYNC utk update'
+    syncStatus: 'Tersimpan offline · Putar crown utk scroll',
+    lastNativeScrollTs: 0
   },
 
   onInit() {
     this.loadLocal()
+  },
+
+  onReady() {
+    this.focusActiveScroll()
+  },
+
+  onShow() {
+    this.focusActiveScroll()
+  },
+
+  onBackPress() {
+    if (this.mode === 'read') {
+      this.backToList()
+      return true
+    }
+    return false
+  },
+
+  getActiveScrollId() {
+    if (this.mode === 'list') {
+      return this.notes && this.notes.length > 0 ? 'noteList' : ''
+    }
+    if (this.curShowMath) return 'mathScroll'
+    if (this.curChecklist) return 'checkList'
+    return 'textScroll'
+  },
+
+  focusActiveScroll() {
+    const self = this
+    setTimeout(function() {
+      const id = self.getActiveScrollId()
+      if (!id) return
+      try {
+        const el = self.$element(id)
+        if (el && typeof el.focus === 'function') {
+          el.focus({ focus: true })
+        }
+      } catch (e) {}
+    }, 80)
+  },
+
+  onAnyScroll() {
+    this.lastNativeScrollTs = Date.now()
+  },
+
+  onCrownKey(evt) {
+    if (!evt) return
+    if (typeof evt.action === 'number' && evt.action === 1) return
+    if (Date.now() - this.lastNativeScrollTs < 120) return
+    const code = typeof evt.code !== 'undefined' ? evt.code : evt.keyCode
+    const dir = evt.direction || ''
+    let step = 0
+    if (code === 19 || code === 24 || code === 103 || code === 'up' || code === 'ArrowUp' || dir === 'up' || (typeof evt.delta === 'number' && evt.delta < 0)) {
+      step = -95
+    } else if (code === 20 || code === 25 || code === 108 || code === 'down' || code === 'ArrowDown' || dir === 'down' || (typeof evt.delta === 'number' && evt.delta > 0)) {
+      step = 95
+    }
+    if (!step) return
+    const id = this.getActiveScrollId()
+    if (!id) return
+    try {
+      const el = this.$element(id)
+      if (el && typeof el.scrollBy === 'function') {
+        el.scrollBy({ top: step, behavior: 'smooth' })
+      }
+    } catch (e) {}
   },
 
   buzz(m) {
@@ -172,7 +301,8 @@ export default {
             }
             if (obj.notes && obj.notes.length > 0) {
               self.setNotesArray(obj.notes)
-              self.syncStatus = self.notes.length + ' catatan offline siap dibaca'
+              self.syncStatus = self.notes.length + ' catatan offline · Putar crown'
+              self.focusActiveScroll()
               return
             }
           }
@@ -196,6 +326,9 @@ export default {
         body: n.body,
         color: n.color,
         checklist: n.checklist,
+        math: n.math,
+        mathRev: n.mathRev,
+        localPages: n.localPages || [],
         pinned: n.pinned,
         updatedAt: n.updatedAt
       })
@@ -224,6 +357,9 @@ export default {
         body: String(n.body || ''),
         color: String(n.color || '#fbbf24'),
         checklist: !!n.checklist,
+        math: !!n.math,
+        mathRev: Number(n.mathRev || 0),
+        localPages: Array.isArray(n.localPages) ? n.localPages : [],
         pinned: !!n.pinned,
         updatedAt: Number(n.updatedAt || 0),
         preview: ''
@@ -240,15 +376,16 @@ export default {
     this.curIndex = idx
     this.bindCurrentNote()
     this.mode = 'read'
+    this.focusActiveScroll()
   },
 
   backToList() {
     this.buzz('short')
-    // Refresh preview counts if checklist changed
     for (let i = 0; i < this.notes.length; i++) {
       this.notes[i].preview = makePreview(this.notes[i], this.checks[this.notes[i].id])
     }
     this.mode = 'list'
+    this.focusActiveScroll()
   },
 
   prevNote() {
@@ -256,6 +393,7 @@ export default {
     this.buzz('short')
     this.curIndex = (this.curIndex - 1 + this.notes.length) % this.notes.length
     this.bindCurrentNote()
+    this.focusActiveScroll()
   },
 
   nextNote() {
@@ -263,6 +401,14 @@ export default {
     this.buzz('short')
     this.curIndex = (this.curIndex + 1) % this.notes.length
     this.bindCurrentNote()
+    this.focusActiveScroll()
+  },
+
+  toggleMathView() {
+    if (!this.curHasMath) return
+    this.buzz('short')
+    this.curShowMath = !this.curShowMath
+    this.focusActiveScroll()
   },
 
   bindCurrentNote() {
@@ -277,7 +423,12 @@ export default {
     this.curBody = n.body || '(Kosong)'
     this.curColor = n.color || '#fbbf24'
     this.curChecklist = !!n.checklist
-    if (this.curChecklist) {
+    const hasMath = !!(n.math && n.localPages && n.localPages.length > 0)
+    this.curHasMath = hasMath
+    this.curShowMath = hasMath
+    this.curMathPages = hasMath ? n.localPages : []
+
+    if (this.curChecklist && !hasMath) {
       const lines = String(n.body || '').split('\n')
       const cmap = this.checks[n.id] || {}
       const rows = []
@@ -285,10 +436,7 @@ export default {
       for (let i = 0; i < lines.length; i++) {
         const txt = lines[i].trim()
         if (!txt) continue
-        rows.push({
-          text: txt,
-          done: !!cmap[String(rowNum)]
-        })
+        rows.push({ text: txt, done: !!cmap[String(rowNum)] })
         rowNum++
       }
       this.curCheckRows = rows
@@ -304,7 +452,6 @@ export default {
     const key = String(rowIdx)
     const nextVal = !this.checks[this.curId][key]
     this.checks[this.curId][key] = nextVal
-    // Rebuild array so Vela UI re-renders cleanly
     const updated = []
     for (let i = 0; i < this.curCheckRows.length; i++) {
       updated.push({
@@ -329,7 +476,7 @@ export default {
     this.fontLabel = FONT_LABELS[this.fontIdx]
   },
 
-  // ==================== CLOUD-FIRST SYNC (INSTANT DELETE, ZERO IP BLACKHOLE!) ====================
+  // ==================== CLOUD-FIRST SYNC + SEQUENTIAL LATEX IMAGE DOWNLOAD ====================
   startSync() {
     if (this.syncing) return
     this.buzz('short')
@@ -351,11 +498,10 @@ export default {
           if (obj && Array.isArray(obj.notes)) {
             if (obj.port) self.localPort = Number(obj.port)
             if (obj.ips && obj.ips.length > 0) self.activeLocalIp = String(obj.ips[0])
-            self.applySyncedPayload(obj, 'Cloud')
+            self.reconcileNotes(obj, 'Cloud', false)
             return
           }
-          // Empty or uninitialized key on cloud -> clear local notes cleanly
-          self.applySyncedPayload({ notes: [] }, 'Cloud')
+          self.reconcileNotes({ notes: [] }, 'Cloud', false)
         } else if (self.activeLocalIp) {
           self.fetchDirect(self.activeLocalIp)
         } else {
@@ -383,7 +529,7 @@ export default {
         if (res && res.code >= 200 && res.code < 300) {
           const obj = parseJsonSafe(res.data)
           if (obj && Array.isArray(obj.notes)) {
-            self.applySyncedPayload(obj, 'Direct HP')
+            self.reconcileNotes(obj, 'Direct HP', true)
             return
           }
         }
@@ -395,26 +541,175 @@ export default {
     })
   },
 
-  applySyncedPayload(obj, via) {
-    // Prune check states of deleted notes
-    const validIds = {}
+  reconcileNotes(obj, via, preferDirect) {
     const arr = (obj && Array.isArray(obj.notes)) ? obj.notes : []
+    const localMap = {}
+    for (let i = 0; i < this.notes.length; i++) {
+      localMap[this.notes[i].id] = this.notes[i]
+    }
+
+    const validIds = {}
     for (let i = 0; i < arr.length; i++) {
       if (arr[i] && arr[i].id) validIds[String(arr[i].id)] = true
     }
+
+    // Delete orphaned local math image files for deleted notes
+    for (let i = 0; i < this.notes.length; i++) {
+      const old = this.notes[i]
+      if (!validIds[old.id]) {
+        this.deleteMathPages(old.localPages)
+      }
+    }
+
+    // Prune check states
     const nextChecks = {}
     for (const k in this.checks) {
       if (validIds[k]) nextChecks[k] = this.checks[k]
     }
     this.checks = nextChecks
 
-    this.setNotesArray(arr)
+    const finalNotes = []
+    const dlQueue = []
+
+    for (let i = 0; i < arr.length; i++) {
+      const r = arr[i]
+      if (!r || !r.id) continue
+      const id = String(r.id)
+      const isMath = !!r.math
+      const mRev = Number(r.mathRev || 0)
+      const rPages = Array.isArray(r.pages) ? r.pages : []
+      const existing = localMap[id]
+
+      const entry = {
+        id: id,
+        title: String(r.title || 'Catatan'),
+        body: String(r.body || ''),
+        color: String(r.color || '#fbbf24'),
+        checklist: !!r.checklist,
+        math: isMath,
+        mathRev: mRev,
+        localPages: [],
+        pinned: !!r.pinned,
+        updatedAt: Number(r.updatedAt || 0),
+        preview: ''
+      }
+
+      if (isMath && rPages.length > 0) {
+        if (existing && existing.math && existing.mathRev === mRev && existing.localPages && existing.localPages.length === rPages.length) {
+          entry.localPages = existing.localPages
+        } else {
+          if (existing && existing.localPages) {
+            this.deleteMathPages(existing.localPages)
+          }
+          for (let p = 0; p < rPages.length; p++) {
+            const pg = rPages[p]
+            const idx = Number(typeof pg.i !== 'undefined' ? pg.i : p)
+            const h = Number(pg.h || 240)
+            const cloudUrl = String(pg.u || '')
+            const localUrl = this.activeLocalIp
+              ? ('http://' + this.activeLocalIp + ':' + this.localPort + '/img/' + id + '_' + idx + '.jpg?rev=' + mRev)
+              : ''
+            const primary = preferDirect ? (localUrl || cloudUrl) : (cloudUrl || localUrl)
+            const fallback = preferDirect ? cloudUrl : localUrl
+            if (primary) {
+              dlQueue.push({
+                entry: entry,
+                pageIdx: idx,
+                h: h,
+                rev: mRev,
+                url: primary,
+                fallbackUrl: fallback
+              })
+            }
+          }
+        }
+      } else if (existing && existing.localPages) {
+        this.deleteMathPages(existing.localPages)
+      }
+
+      finalNotes.push(entry)
+    }
+
+    if (dlQueue.length === 0) {
+      this.finishSyncAll(finalNotes, via)
+      return
+    }
+
+    this.downloadNextMathSlice(dlQueue, 0, finalNotes, via)
+  },
+
+  downloadNextMathSlice(queue, idx, finalNotes, via) {
+    if (idx >= queue.length) {
+      this.finishSyncAll(finalNotes, via)
+      return
+    }
+    const self = this
+    const job = queue[idx]
+    this.syncStatus = 'Unduh rumus ' + (idx + 1) + '/' + queue.length + '...'
+    const fname = 'wkm_' + job.entry.id + '_' + job.pageIdx + '_' + job.rev + '.jpg'
+
+    const runDl = function(dlUrl, canFallback) {
+      try {
+        request.download({
+          url: dlUrl,
+          filename: fname,
+          success: function(dlRes) {
+            if (dlRes && dlRes.token) {
+              request.onDownloadComplete({
+                token: dlRes.token,
+                success: function(done) {
+                  if (done && done.uri) {
+                    self.persistFile(done.uri, fname, function(finalUri) {
+                      job.entry.localPages.push({ uri: finalUri, h: job.h })
+                      self.downloadNextMathSlice(queue, idx + 1, finalNotes, via)
+                    })
+                  } else if (canFallback && job.fallbackUrl && job.fallbackUrl !== dlUrl) {
+                    runDl(job.fallbackUrl, false)
+                  } else {
+                    self.downloadNextMathSlice(queue, idx + 1, finalNotes, via)
+                  }
+                },
+                fail: function() {
+                  if (canFallback && job.fallbackUrl && job.fallbackUrl !== dlUrl) {
+                    runDl(job.fallbackUrl, false)
+                  } else {
+                    self.downloadNextMathSlice(queue, idx + 1, finalNotes, via)
+                  }
+                }
+              })
+            } else if (canFallback && job.fallbackUrl && job.fallbackUrl !== dlUrl) {
+              runDl(job.fallbackUrl, false)
+            } else {
+              self.downloadNextMathSlice(queue, idx + 1, finalNotes, via)
+            }
+          },
+          fail: function() {
+            if (canFallback && job.fallbackUrl && job.fallbackUrl !== dlUrl) {
+              runDl(job.fallbackUrl, false)
+            } else {
+              self.downloadNextMathSlice(queue, idx + 1, finalNotes, via)
+            }
+          }
+        })
+      } catch (e) {
+        self.downloadNextMathSlice(queue, idx + 1, finalNotes, via)
+      }
+    }
+
+    runDl(job.url, true)
+  },
+
+  finishSyncAll(finalNotes, via) {
+    this.setNotesArray(finalNotes)
     if (this.notes.length === 0) {
       this.curIndex = 0
       this.curId = ''
       this.curTitle = ''
       this.curBody = ''
       this.curCheckRows = []
+      this.curHasMath = false
+      this.curShowMath = false
+      this.curMathPages = []
       this.mode = 'list'
     }
     this.saveLocal()
@@ -426,6 +721,31 @@ export default {
     if (this.mode === 'read') {
       if (this.notes.length === 0) this.mode = 'list'
       else this.bindCurrentNote()
+    }
+    this.focusActiveScroll()
+  },
+
+  persistFile(srcUri, fname, cb) {
+    const dstUri = 'internal://files/' + fname
+    if (srcUri === dstUri) { cb(dstUri); return }
+    try {
+      file.move({
+        srcUri: srcUri,
+        dstUri: dstUri,
+        success: function(uri) { cb(uri || dstUri) },
+        fail: function() { cb(srcUri) }
+      })
+    } catch (e) {
+      cb(srcUri)
+    }
+  },
+
+  deleteMathPages(pages) {
+    if (!Array.isArray(pages)) return
+    for (let i = 0; i < pages.length; i++) {
+      if (pages[i] && pages[i].uri) {
+        try { file.delete({ uri: pages[i].uri }) } catch (e) {}
+      }
     }
   },
 
@@ -446,7 +766,6 @@ export default {
   justify-content: center;
 }
 
-/* ==================== LIST VIEW ==================== */
 .list-view {
   width: 466px;
   height: 466px;
@@ -570,7 +889,6 @@ export default {
   color: #1c1302;
 }
 
-/* ==================== EMPTY SCREEN ==================== */
 .empty-screen {
   width: 356px;
   flex-direction: column;
@@ -611,7 +929,6 @@ export default {
   text-overflow: ellipsis;
 }
 
-/* ==================== READER VIEW ==================== */
 .read-view {
   width: 466px;
   height: 466px;
@@ -660,7 +977,17 @@ export default {
   height: 292px;
   margin-top: 10px;
   border-radius: 22px;
-  background-color: #111622;
+  background-color: #0d121d;
+}
+
+.math-stack {
+  width: 368px;
+  flex-direction: column;
+  align-items: center;
+}
+
+.math-slice {
+  width: 368px;
 }
 
 .read-body-box {

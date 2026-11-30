@@ -1,8 +1,8 @@
 {
   "package": "com.watchkeep.s4",
   "name": "WatchKeep",
-  "versionName": "1.0.1",
-  "versionCode": 2,
+  "versionName": "1.1.0",
+  "versionCode": 3,
   "minPlatformVersion": 1000,
   "icon": "/common/logo.png",
   "deviceTypeList": [
@@ -13,7 +13,13 @@
       "name": "system.fetch"
     },
     {
+      "name": "system.request"
+    },
+    {
       "name": "system.storage"
+    },
+    {
+      "name": "system.file"
     },
     {
       "name": "system.vibrator"

@@ -139,9 +139,33 @@ public class KeepHttpService extends Service {
             String line;
             while ((line = reader.readLine()) != null && !line.isEmpty()) {}
 
+            OutputStream out = client.getOutputStream();
+            if (path.startsWith("/img/")) {
+                String fname = path.substring(5);
+                if (fname.endsWith(".jpg")) fname = fname.substring(0, fname.length() - 4);
+                byte[] jpg = KeepStore.getMathImageBytes(fname);
+                if (jpg != null && jpg.length > 0) {
+                    KeepStore.markWatchSynced();
+                    String headers = "HTTP/1.1 200 OK\r\n"
+                            + "Content-Type: image/jpeg\r\n"
+                            + "Access-Control-Allow-Origin: *\r\n"
+                            + "Cache-Control: no-store\r\n"
+                            + "Content-Length: " + jpg.length + "\r\n"
+                            + "Connection: close\r\n\r\n";
+                    out.write(headers.getBytes(StandardCharsets.US_ASCII));
+                    out.write(jpg);
+                    out.flush();
+                } else {
+                    String resp = "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                    out.write(resp.getBytes(StandardCharsets.US_ASCII));
+                    out.flush();
+                }
+                return;
+            }
+
             String body;
             if (path.startsWith("/ping")) {
-                body = "{\"ok\":true,\"service\":\"WatchKeep\",\"port\":" + KeepConfig.PORT
+                body = "{\"ok\":true,\"service\":\"WatchKeep\",\"version\":\"1.1\",\"port\":" + KeepConfig.PORT
                         + ",\"count\":" + KeepStore.getNotesSnapshot().size() + "}";
             } else {
                 KeepStore.markWatchSynced();
@@ -156,7 +180,6 @@ public class KeepHttpService extends Service {
                     + "Content-Length: " + payload.length + "\r\n"
                     + "Connection: close\r\n\r\n";
 
-            OutputStream out = client.getOutputStream();
             out.write(headers.getBytes(StandardCharsets.US_ASCII));
             out.write(payload);
             out.flush();

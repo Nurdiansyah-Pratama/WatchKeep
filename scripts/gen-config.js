@@ -51,6 +51,7 @@ const androidJava = `package com.watchkeep.app;
 public final class KeepConfig {
     public static final String KEEP_TOPIC = ${JSON.stringify(keepTopic)};
     public static final String RELAY_URL = ${JSON.stringify('https://textdb.dev/api/data/' + keepTopic)};
+    public static final String CLOUD_UPLOAD_URL = "https://uguu.se/upload?output=text";
     public static final int PORT = ${port};
 }
 `

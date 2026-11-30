@@ -13,7 +13,8 @@ Repository ini terdiri dari **2 komponen**:
 - **100% Offline di Jam (`@system.storage`):**
   - Sekali tekan **`SYNC DARI HP`**, semua catatan tersimpan permanen di memori Xiaomi Watch S4.
   - Tetap bisa dibuka & dibaca kapan saja meski Bluetooth terputus atau tanpa sinyal internet.
-- **2 Mode Catatan:**
+- **3 Mode Catatan (v1.1.0 — Kini Mendukung Rumus Matematika LaTeX / KaTeX!):**
+  - **Mode Rumus LaTeX (`KaTeX Offline` persis seperti Gemini & ChatGPT):** Paste langsung jawaban rumus dari Gemini/GPT (`$$...$$`, `$...$`, `\[...\]`, `\(...\)`, pecahan `\frac`, akar `\sqrt`, integral `\int`, sigma `\sum`, matriks, dll.) + lihat **Live Preview KaTeX** di HP. Saat disimpan, HP merender rumus menjadi potongan gambar tajam `368px` yang bisa di-scroll mulus **100% offline** di Xiaomi Watch S4 (plus tombol **`TEKS` / `RUMUS`** untuk beralih tampilan).
   - **Catatan Teks:** Mendukung teks panjang multi-baris (scroll mulus + pengatur ukuran huruf `Aa S / M / L` langsung dari jam).
   - **Mode Checklist:** Setiap baris teks otomatis menjadi item daftar centang (`☐` / `☑`) yang **bisa di-tap langsung di jam** dan status centangnya tersimpan offline.
 - **Kontrol Penuh dari HP (`WatchKeep.apk`):**
@@ -79,7 +80,7 @@ npm run build
 ```
 Hasil build ada di:
 ```text
-watch-app/dist/com.watchkeep.s4.debug.1.0.0.rpk
+watch-app/dist/com.watchkeep.s4.debug.1.1.0.rpk
 ```
 *(Bisa di-rename menjadi `WatchKeep.rpk` agar mudah dicari di HP.)*
 
@@ -98,15 +99,14 @@ New-Item -ItemType Directory -Force "$root\build\gen","$root\build\classes","$ro
 & "$bt\aapt2.exe" link -I $jar --manifest "$root\AndroidManifest.xml" --java "$root\build\gen" -o "$root\build\unsigned.apk" "$root\build\res.zip" --auto-add-overlay
 
 $java = Get-ChildItem -Recurse "$root\src","$root\build\gen" -Filter "*.java" | Select-Object -ExpandProperty FullName
-javac -source 11 -target 11 -classpath $jar -d "$root\build\classes" $java
+javac --release 11 -classpath $jar -d "$root\build\classes" $java
 $cls  = Get-ChildItem -Recurse "$root\build\classes" -Filter "*.class" | Select-Object -ExpandProperty FullName
-& "$bt\d8.bat" --lib $jar --output "$root\build\dex" $cls
+& "$bt\d8.bat" --min-api 24 --lib $jar --output "$root\build\dex" $cls
 
-Push-Location "$root\build\dex"
-jar uf "$root\build\unsigned.apk" classes.dex
-Pop-Location
+# Masukkan classes.dex & assets/katex/ memakai path POSIX ('/') agar WebView bisa memuat file:///android_asset/katex/render.html di Windows
+python -c "import os, zipfile; z=zipfile.ZipFile(r'$root\build\unsigned.apk','a',zipfile.ZIP_DEFLATED); z.write(r'$root\build\dex\classes.dex','classes.dex'); [z.write(os.path.join(r,f),'assets/'+os.path.relpath(os.path.join(r,f),r'$root\assets').replace(os.sep,'/')) for r,_,fs in os.walk(r'$root\assets') for f in sorted(fs)]; z.close()"
 
-& "$bt\zipalign.exe" -f 4 "$root\build\unsigned.apk" "$root\build\aligned.apk"
+& "$bt\zipalign.exe" -f -p 4 "$root\build\unsigned.apk" "$root\build\aligned.apk"
 keytool -genkeypair -keystore "$root\build\debug.keystore" -storepass android -alias watchkeep -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=WatchKeep,O=WatchKeep,C=ID"
 & "$bt\apksigner.bat" sign --ks "$root\build\debug.keystore" --ks-pass pass:android --key-pass pass:android --out "$root\dist\WatchKeep.apk" "$root\build\aligned.apk"
 ```
