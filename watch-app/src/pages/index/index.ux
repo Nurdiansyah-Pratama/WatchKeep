@@ -47,17 +47,35 @@
         <text class="read-count">{{ curIndex + 1 }}/{{ notes.length }}</text>
       </div>
 
-      <!-- 2A: Rendered KaTeX LaTeX Formula Slices (100% Offline, Smooth Vertical Scroll!) -->
-      <scroll class="read-scroll" scroll-y="true" bounces="true" if="{{ curShowMath }}">
-        <image
-          class="math-slice"
-          for="{{ (pIdx, pg) in curMathPages }}"
-          src="{{ pg.uri }}"
-          style="height: {{ pg.h }}px;"
-        ></image>
+      <!-- On-Screen Zoom Out / Reset / Zoom In Bar (Works for LaTeX Math, Text, & Checklist!) -->
+      <div class="zoom-bar">
+        <div class="z-step" onclick="zoomOut">
+          <text class="z-step-txt">−</text>
+        </div>
+        <div class="z-pct" onclick="zoomReset">
+          <text class="z-pct-txt">{{ curShowMath ? mathZoomLabel : fontPctLabel }}</text>
+        </div>
+        <div class="z-step" onclick="zoomIn">
+          <text class="z-step-txt">+</text>
+        </div>
+        <div class="z-mode" if="{{ curHasMath }}" onclick="toggleMathView">
+          <text class="z-mode-txt">{{ curShowMath ? 'TEKS' : 'RUMUS' }}</text>
+        </div>
+      </div>
+
+      <!-- 2A: Rendered KaTeX LaTeX Formula Slices (100% Offline, Zoomable 65%-200% & 2D Pannable!) -->
+      <scroll class="read-scroll" scroll-x="true" scroll-y="true" bounces="true" if="{{ curShowMath }}">
+        <div class="math-stage" style="width: {{ mathStageW }}px; height: {{ mathStageH }}px;">
+          <image
+            class="math-slice"
+            for="{{ (pIdx, pg) in curMathViewPages }}"
+            src="{{ pg.uri }}"
+            style="width: {{ pg.w }}px; height: {{ pg.h }}px;"
+          ></image>
+        </div>
       </scroll>
 
-      <!-- 2B: Interactive Offline Checklist -->
+      <!-- 2B: Interactive Offline Checklist (Zoomable Font Size!) -->
       <list class="read-list" bounces="true" if="{{ !curShowMath && curChecklist }}">
         <list-item type="chk" class="chk-wrap" for="{{ (lIdx, row) in curCheckRows }}">
           <div class="{{ row.done ? 'chk-row-done' : 'chk-row' }}" onclick="toggleCheck(lIdx)">
@@ -67,14 +85,14 @@
         </list-item>
       </list>
 
-      <!-- 2C: Plain Scrollable Text Reader -->
+      <!-- 2C: Plain Scrollable Text Reader (Zoomable Font Size!) -->
       <scroll class="read-scroll" scroll-y="true" bounces="true" if="{{ !curShowMath && !curChecklist }}">
         <div class="read-body-box">
           <text class="read-body-txt" style="font-size: {{ fontSize }}px; line-height: {{ lineHeight }}px;">{{ curBody }}</text>
         </div>
       </scroll>
 
-      <!-- Bottom Controls: PREV | LIST | RUMUS/Aa | NEXT -->
+      <!-- Bottom Controls: PREV | LIST | (FULL) | NEXT -->
       <div class="ctrl-row">
         <div class="ctrl-nav" onclick="prevNote">
           <text class="ctrl-nav-txt">◀</text>
@@ -82,17 +100,44 @@
         <div class="ctrl-mid" onclick="backToList">
           <text class="ctrl-mid-txt">LIST</text>
         </div>
-        <div class="ctrl-font" if="{{ curHasMath }}" onclick="toggleMathView">
-          <text class="ctrl-font-txt">{{ curShowMath ? 'TEKS' : 'RUMUS' }}</text>
-        </div>
-        <div class="ctrl-font" if="{{ !curHasMath }}" onclick="cycleFontSize">
-          <text class="ctrl-font-txt">{{ fontLabel }}</text>
+        <div class="ctrl-font" if="{{ curShowMath }}" onclick="enterFullMath">
+          <text class="ctrl-font-txt">FULL</text>
         </div>
         <div class="ctrl-nav" onclick="nextNote">
           <text class="ctrl-nav-txt">▶</text>
         </div>
       </div>
     </div>
+
+    <!-- ==================== VIEW 3: FULLSCREEN EDGE-TO-EDGE MATH ZOOM & 2D PAN ==================== -->
+    <stack class="fullmath-root" if="{{ mode === 'fullmath' }}">
+      <scroll class="fullmath-scroll" scroll-x="true" scroll-y="true" bounces="true">
+        <div class="fullmath-stage" style="width: {{ fullMathStageW }}px; height: {{ fullMathStageH }}px;">
+          <image
+            class="math-slice"
+            for="{{ (pIdx, pg) in curMathViewPages }}"
+            src="{{ pg.uri }}"
+            style="width: {{ pg.w }}px; height: {{ pg.h }}px;"
+          ></image>
+        </div>
+      </scroll>
+
+      <!-- Compact Floating Bottom Zoom & Exit Pill (Zero Touch Blocking Above!) -->
+      <div class="fullmath-bar">
+        <div class="fm-btn" onclick="zoomOut">
+          <text class="fm-btn-txt">−</text>
+        </div>
+        <div class="fm-pct" onclick="zoomReset">
+          <text class="fm-pct-txt">{{ mathZoomLabel }}</text>
+        </div>
+        <div class="fm-btn" onclick="zoomIn">
+          <text class="fm-btn-txt">+</text>
+        </div>
+        <div class="fm-close" onclick="exitFullMath">
+          <text class="fm-close-txt">✕</text>
+        </div>
+      </div>
+    </stack>
   </div>
 </template>
 
@@ -105,8 +150,11 @@ import vibrator from '@system.vibrator'
 import { RELAY_URL, LOCAL_PORT } from '../../config'
 
 const STORAGE_KEY = 'watchkeep_data_v2'
-const FONT_SIZES = [20, 24, 28]
-const FONT_LABELS = ['Aa S', 'Aa M', 'Aa L']
+const FONT_SIZES = [16, 19, 22, 26, 30, 34]
+const FONT_PCT_LABELS = ['70%', '85%', '100%', '120%', '135%', '155%']
+const MATH_ZOOMS = [0.65, 0.80, 1.00, 1.25, 1.50, 1.75, 2.00]
+const MATH_ZOOM_LABELS = ['65%', '80%', '100%', '125%', '150%', '175%', '200%']
+const MATH_BASE_W = 368
 
 function parseJsonSafe(raw) {
   if (!raw) return null
@@ -157,10 +205,17 @@ export default {
     curHasMath: false,
     curShowMath: false,
     curMathPages: [],
-    fontIdx: 1,
-    fontSize: 24,
-    lineHeight: 33,
-    fontLabel: 'Aa M',
+    curMathViewPages: [],
+    mathZoomIdx: 2,
+    mathZoomLabel: '100%',
+    mathStageW: 368,
+    mathStageH: 272,
+    fullMathStageW: 466,
+    fullMathStageH: 466,
+    fontIdx: 2,
+    fontSize: 22,
+    lineHeight: 31,
+    fontPctLabel: '100%',
     activeLocalIp: '',
     localPort: LOCAL_PORT || 18767,
     syncing: false,
@@ -172,6 +227,10 @@ export default {
   },
 
   onBackPress() {
+    if (this.mode === 'fullmath') {
+      this.exitFullMath()
+      return true
+    }
     if (this.mode === 'read') {
       this.backToList()
       return true
@@ -199,6 +258,10 @@ export default {
             if (typeof obj.fontIdx === 'number' && obj.fontIdx >= 0 && obj.fontIdx < FONT_SIZES.length) {
               self.fontIdx = obj.fontIdx
               self.applyFontIdx()
+            }
+            if (typeof obj.mathZoomIdx === 'number' && obj.mathZoomIdx >= 0 && obj.mathZoomIdx < MATH_ZOOMS.length) {
+              self.mathZoomIdx = obj.mathZoomIdx
+              self.mathZoomLabel = MATH_ZOOM_LABELS[self.mathZoomIdx]
             }
             if (obj.notes && obj.notes.length > 0) {
               self.setNotesArray(obj.notes)
@@ -237,6 +300,7 @@ export default {
       localIp: this.activeLocalIp,
       localPort: this.localPort,
       fontIdx: this.fontIdx,
+      mathZoomIdx: this.mathZoomIdx,
       checks: this.checks,
       notes: cleanNotes
     })
@@ -322,6 +386,7 @@ export default {
     this.curHasMath = hasMath
     this.curShowMath = hasMath
     this.curMathPages = hasMath ? n.localPages : []
+    this.rebuildMathViewPages()
 
     if (this.curChecklist && !hasMath) {
       const lines = String(n.body || '').split('\n')
@@ -358,17 +423,92 @@ export default {
     this.saveLocal()
   },
 
-  cycleFontSize() {
+  rebuildMathViewPages() {
+    const scale = MATH_ZOOMS[this.mathZoomIdx] || 1.0
+    this.mathZoomLabel = MATH_ZOOM_LABELS[this.mathZoomIdx] || '100%'
+    const scaledW = Math.round(MATH_BASE_W * scale)
+    const viewPages = []
+    let totalH = 0
+    for (let i = 0; i < this.curMathPages.length; i++) {
+      const pg = this.curMathPages[i]
+      const sh = Math.max(20, Math.round(Number(pg.h || 240) * scale))
+      viewPages.push({
+        uri: pg.uri,
+        w: scaledW,
+        h: sh
+      })
+      totalH += sh
+    }
+    this.curMathViewPages = viewPages
+    this.mathStageW = Math.max(MATH_BASE_W, scaledW)
+    this.mathStageH = Math.max(272, totalH + 16)
+    this.fullMathStageW = Math.max(466, scaledW + 24)
+    this.fullMathStageH = Math.max(466, totalH + 148)
+  },
+
+  zoomIn() {
     this.buzz('short')
-    this.fontIdx = (this.fontIdx + 1) % FONT_SIZES.length
-    this.applyFontIdx()
-    this.saveLocal()
+    if (this.curShowMath) {
+      if (this.mathZoomIdx < MATH_ZOOMS.length - 1) {
+        this.mathZoomIdx = this.mathZoomIdx + 1
+        this.rebuildMathViewPages()
+        this.saveLocal()
+      }
+    } else {
+      if (this.fontIdx < FONT_SIZES.length - 1) {
+        this.fontIdx = this.fontIdx + 1
+        this.applyFontIdx()
+        this.saveLocal()
+      }
+    }
+  },
+
+  zoomOut() {
+    this.buzz('short')
+    if (this.curShowMath) {
+      if (this.mathZoomIdx > 0) {
+        this.mathZoomIdx = this.mathZoomIdx - 1
+        this.rebuildMathViewPages()
+        this.saveLocal()
+      }
+    } else {
+      if (this.fontIdx > 0) {
+        this.fontIdx = this.fontIdx - 1
+        this.applyFontIdx()
+        this.saveLocal()
+      }
+    }
+  },
+
+  zoomReset() {
+    this.buzz('short')
+    if (this.curShowMath) {
+      this.mathZoomIdx = 2
+      this.rebuildMathViewPages()
+      this.saveLocal()
+    } else {
+      this.fontIdx = 2
+      this.applyFontIdx()
+      this.saveLocal()
+    }
+  },
+
+  enterFullMath() {
+    if (!this.curShowMath) return
+    this.buzz('short')
+    this.rebuildMathViewPages()
+    this.mode = 'fullmath'
+  },
+
+  exitFullMath() {
+    this.buzz('short')
+    this.mode = 'read'
   },
 
   applyFontIdx() {
-    this.fontSize = FONT_SIZES[this.fontIdx]
-    this.lineHeight = this.fontSize + 9
-    this.fontLabel = FONT_LABELS[this.fontIdx]
+    this.fontSize = FONT_SIZES[this.fontIdx] || 22
+    this.lineHeight = Math.round(this.fontSize * 1.38)
+    this.fontPctLabel = FONT_PCT_LABELS[this.fontIdx] || '100%'
   },
 
   // ==================== CLOUD-FIRST SYNC + SEQUENTIAL LATEX IMAGE DOWNLOAD ====================
@@ -605,6 +745,7 @@ export default {
       this.curHasMath = false
       this.curShowMath = false
       this.curMathPages = []
+      this.curMathViewPages = []
       this.mode = 'list'
     }
     this.saveLocal()
@@ -613,7 +754,7 @@ export default {
     this.syncStatus = this.notes.length === 0
       ? ('Kosong · 0 catatan (' + via + ')')
       : ('Tersinkron (' + this.notes.length + ' · ' + via + ')')
-    if (this.mode === 'read') {
+    if (this.mode === 'read' || this.mode === 'fullmath') {
       if (this.notes.length === 0) this.mode = 'list'
       else this.bindCurrentNote()
     }
@@ -829,13 +970,13 @@ export default {
   flex-direction: column;
   align-items: center;
   justify-content: flex-start;
-  padding-top: 22px;
+  padding-top: 18px;
 }
 
 .read-pill {
-  width: 280px;
-  height: 40px;
-  border-radius: 20px;
+  width: 268px;
+  height: 36px;
+  border-radius: 18px;
   background-color: #161c28;
   flex-direction: row;
   align-items: center;
@@ -845,15 +986,15 @@ export default {
 }
 
 .read-dot {
-  width: 11px;
-  height: 11px;
-  border-radius: 6px;
+  width: 10px;
+  height: 10px;
+  border-radius: 5px;
   margin-right: 8px;
 }
 
 .read-title {
-  width: 192px;
-  font-size: 18px;
+  width: 184px;
+  font-size: 17px;
   font-weight: bold;
   color: #ffffff;
   lines: 1;
@@ -866,17 +1007,80 @@ export default {
   color: #94a3b8;
 }
 
+/* On-Screen Zoom Bar (y=60..94, fits cleanly inside 466px circle!) */
+.zoom-bar {
+  width: 316px;
+  height: 34px;
+  margin-top: 6px;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+}
+
+.z-step {
+  width: 54px;
+  height: 32px;
+  border-radius: 16px;
+  background-color: #1e293b;
+  align-items: center;
+  justify-content: center;
+}
+
+.z-step-txt {
+  font-size: 22px;
+  font-weight: bold;
+  color: #ffffff;
+}
+
+.z-pct {
+  width: 78px;
+  height: 32px;
+  border-radius: 16px;
+  background-color: #0f172a;
+  margin-left: 6px;
+  margin-right: 6px;
+  align-items: center;
+  justify-content: center;
+}
+
+.z-pct-txt {
+  font-size: 15px;
+  font-weight: bold;
+  color: #38bdf8;
+}
+
+.z-mode {
+  width: 88px;
+  height: 32px;
+  border-radius: 16px;
+  background-color: #292011;
+  margin-left: 10px;
+  align-items: center;
+  justify-content: center;
+}
+
+.z-mode-txt {
+  font-size: 14px;
+  font-weight: bold;
+  color: #fbbf24;
+}
+
 .read-scroll {
   width: 368px;
-  height: 292px;
-  margin-top: 10px;
+  height: 274px;
+  margin-top: 6px;
   border-radius: 22px;
   background-color: #0d121d;
   flex-direction: column;
 }
 
+.math-stage {
+  flex-direction: column;
+  align-items: center;
+  flex-shrink: 0;
+}
+
 .math-slice {
-  width: 368px;
   flex-shrink: 0;
 }
 
@@ -884,7 +1088,7 @@ export default {
   width: 368px;
   padding-left: 18px;
   padding-right: 18px;
-  padding-top: 16px;
+  padding-top: 14px;
   padding-bottom: 24px;
   flex-direction: column;
 }
@@ -896,8 +1100,89 @@ export default {
 
 .read-list {
   width: 368px;
-  height: 292px;
-  margin-top: 10px;
+  height: 274px;
+  margin-top: 6px;
+}
+
+/* Fullscreen Edge-to-Edge Math Zoom & 2D Pan */
+.fullmath-root {
+  width: 466px;
+  height: 466px;
+  background-color: #0d121d;
+}
+
+.fullmath-scroll {
+  width: 466px;
+  height: 466px;
+  flex-direction: column;
+}
+
+.fullmath-stage {
+  flex-direction: column;
+  align-items: center;
+  padding-top: 52px;
+  padding-bottom: 92px;
+  flex-shrink: 0;
+}
+
+.fullmath-bar {
+  position: absolute;
+  left: 109px;
+  top: 400px;
+  width: 248px;
+  height: 44px;
+  border-radius: 22px;
+  background-color: rgba(15, 23, 42, 0.90);
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  padding-left: 8px;
+  padding-right: 8px;
+}
+
+.fm-btn {
+  width: 44px;
+  height: 34px;
+  border-radius: 17px;
+  background-color: #334155;
+  align-items: center;
+  justify-content: center;
+}
+
+.fm-btn-txt {
+  font-size: 22px;
+  font-weight: bold;
+  color: #ffffff;
+}
+
+.fm-pct {
+  width: 74px;
+  height: 34px;
+  border-radius: 17px;
+  background-color: #0f172a;
+  align-items: center;
+  justify-content: center;
+}
+
+.fm-pct-txt {
+  font-size: 16px;
+  font-weight: bold;
+  color: #38bdf8;
+}
+
+.fm-close {
+  width: 44px;
+  height: 34px;
+  border-radius: 17px;
+  background-color: #991b1b;
+  align-items: center;
+  justify-content: center;
+}
+
+.fm-close-txt {
+  font-size: 18px;
+  font-weight: bold;
+  color: #fecaca;
 }
 
 .chk-wrap {

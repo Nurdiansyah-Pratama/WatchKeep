@@ -132,8 +132,10 @@ keytool -genkeypair -keystore "$root\build\debug.keystore" -storepass android -a
 
 1. Buka **WatchKeep** di HP → tekan **`+ CATATAN BARU`** (atau **Share teks** dari aplikasi lain ke **WatchKeep**).
 2. Tulis judul & isi catatan, pilih warna kartu, centang **Mode Checklist** / **Pin** bila perlu, lalu tekan **`SIMPAN & UPLOAD`**.
-3. Buka **WatchKeep** di **Xiaomi Watch S4** → tekan **`SYNC DARI HP`** (catatan langsung tersimpan offline di jam!).
-4. Tap kartu catatan untuk membaca, gunakan **`Aa S / M / L`** untuk ganti ukuran huruf, **`◀` / `▶`** untuk pindah catatan, atau tap baris checklist untuk mencentang langsung di jam.
+3. Buka **WatchKeep** di **Xiaomi Watch S4** → tekan **`SYNC DARI HP`** (catatan & rumus langsung tersimpan offline di jam!).
+4. Tap kartu catatan untuk membaca:
+   - Gunakan bar **`−` · `100%` · `+`** di layar jam untuk **Zoom Out / Zoom In** rumus LaTeX (`65%`–`200%` + geser 2D dengan jari) maupun teks/checklist (`70%`–`155%`), dan tap angka persen untuk reset ke `100%`.
+   - Tap **`FULL`** saat membaca rumus LaTeX untuk tampilan **Fullscreen 466×466** dengan zoom & geser 2D layar penuh, **`TEKS` / `RUMUS`** untuk ganti mode tampilan, **`◀` / `▶`** untuk pindah catatan, atau tap baris checklist untuk mencentang langsung di jam.
 
 ---
 
