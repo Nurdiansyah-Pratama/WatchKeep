@@ -7,16 +7,7 @@
         <text class="list-sub">{{ syncStatus }}</text>
       </div>
 
-      <list
-        id="noteList"
-        class="note-list"
-        if="{{ notes.length > 0 }}"
-        bounces="true"
-        focusable="true"
-        autofocus="true"
-        onscroll="onAnyScroll"
-        onkey="onCrownKey"
-      >
+      <list class="note-list" bounces="true" if="{{ notes.length > 0 }}">
         <list-item type="note" class="note-row-wrap" for="{{ (idx, it) in notes }}">
           <div class="note-card" onclick="openNote(idx)">
             <div class="color-bar" style="background-color: {{ it.color }};"></div>
@@ -56,39 +47,18 @@
         <text class="read-count">{{ curIndex + 1 }}/{{ notes.length }}</text>
       </div>
 
-      <!-- 2A: Rendered KaTeX LaTeX Formula Slices (100% Offline, Scrollable with Touch & Crown!) -->
-      <scroll
-        id="mathScroll"
-        class="read-scroll"
-        scroll-y="true"
-        bounces="true"
-        focusable="true"
-        autofocus="true"
-        onscroll="onAnyScroll"
-        onkey="onCrownKey"
-        if="{{ curShowMath }}"
-      >
-        <div class="math-stack">
-          <image
-            class="math-slice"
-            for="{{ (pIdx, pg) in curMathPages }}"
-            src="{{ pg.uri }}"
-            style="height: {{ pg.h }}px;"
-          ></image>
-        </div>
+      <!-- 2A: Rendered KaTeX LaTeX Formula Slices (100% Offline, Smooth Vertical Scroll!) -->
+      <scroll class="read-scroll" scroll-y="true" bounces="true" if="{{ curShowMath }}">
+        <image
+          class="math-slice"
+          for="{{ (pIdx, pg) in curMathPages }}"
+          src="{{ pg.uri }}"
+          style="height: {{ pg.h }}px;"
+        ></image>
       </scroll>
 
-      <!-- 2B: Interactive Offline Checklist (Scrollable with Touch & Crown!) -->
-      <list
-        id="checkList"
-        class="read-list"
-        bounces="true"
-        focusable="true"
-        autofocus="true"
-        onscroll="onAnyScroll"
-        onkey="onCrownKey"
-        if="{{ !curShowMath && curChecklist }}"
-      >
+      <!-- 2B: Interactive Offline Checklist -->
+      <list class="read-list" bounces="true" if="{{ !curShowMath && curChecklist }}">
         <list-item type="chk" class="chk-wrap" for="{{ (lIdx, row) in curCheckRows }}">
           <div class="{{ row.done ? 'chk-row-done' : 'chk-row' }}" onclick="toggleCheck(lIdx)">
             <text class="{{ row.done ? 'chk-box-done' : 'chk-box' }}">{{ row.done ? '☑' : '☐' }}</text>
@@ -97,18 +67,8 @@
         </list-item>
       </list>
 
-      <!-- 2C: Plain Scrollable Text Reader (Touch & Crown!) -->
-      <scroll
-        id="textScroll"
-        class="read-scroll"
-        scroll-y="true"
-        bounces="true"
-        focusable="true"
-        autofocus="true"
-        onscroll="onAnyScroll"
-        onkey="onCrownKey"
-        if="{{ !curShowMath && !curChecklist }}"
-      >
+      <!-- 2C: Plain Scrollable Text Reader -->
+      <scroll class="read-scroll" scroll-y="true" bounces="true" if="{{ !curShowMath && !curChecklist }}">
         <div class="read-body-box">
           <text class="read-body-txt" style="font-size: {{ fontSize }}px; line-height: {{ lineHeight }}px;">{{ curBody }}</text>
         </div>
@@ -204,20 +164,11 @@ export default {
     activeLocalIp: '',
     localPort: LOCAL_PORT || 18767,
     syncing: false,
-    syncStatus: 'Tersimpan offline · Putar crown utk scroll',
-    lastNativeScrollTs: 0
+    syncStatus: 'Tersimpan offline · Tap SYNC utk update'
   },
 
   onInit() {
     this.loadLocal()
-  },
-
-  onReady() {
-    this.focusActiveScroll()
-  },
-
-  onShow() {
-    this.focusActiveScroll()
   },
 
   onBackPress() {
@@ -226,56 +177,6 @@ export default {
       return true
     }
     return false
-  },
-
-  getActiveScrollId() {
-    if (this.mode === 'list') {
-      return this.notes && this.notes.length > 0 ? 'noteList' : ''
-    }
-    if (this.curShowMath) return 'mathScroll'
-    if (this.curChecklist) return 'checkList'
-    return 'textScroll'
-  },
-
-  focusActiveScroll() {
-    const self = this
-    setTimeout(function() {
-      const id = self.getActiveScrollId()
-      if (!id) return
-      try {
-        const el = self.$element(id)
-        if (el && typeof el.focus === 'function') {
-          el.focus({ focus: true })
-        }
-      } catch (e) {}
-    }, 80)
-  },
-
-  onAnyScroll() {
-    this.lastNativeScrollTs = Date.now()
-  },
-
-  onCrownKey(evt) {
-    if (!evt) return
-    if (typeof evt.action === 'number' && evt.action === 1) return
-    if (Date.now() - this.lastNativeScrollTs < 120) return
-    const code = typeof evt.code !== 'undefined' ? evt.code : evt.keyCode
-    const dir = evt.direction || ''
-    let step = 0
-    if (code === 19 || code === 24 || code === 103 || code === 'up' || code === 'ArrowUp' || dir === 'up' || (typeof evt.delta === 'number' && evt.delta < 0)) {
-      step = -95
-    } else if (code === 20 || code === 25 || code === 108 || code === 'down' || code === 'ArrowDown' || dir === 'down' || (typeof evt.delta === 'number' && evt.delta > 0)) {
-      step = 95
-    }
-    if (!step) return
-    const id = this.getActiveScrollId()
-    if (!id) return
-    try {
-      const el = this.$element(id)
-      if (el && typeof el.scrollBy === 'function') {
-        el.scrollBy({ top: step, behavior: 'smooth' })
-      }
-    } catch (e) {}
   },
 
   buzz(m) {
@@ -301,8 +202,7 @@ export default {
             }
             if (obj.notes && obj.notes.length > 0) {
               self.setNotesArray(obj.notes)
-              self.syncStatus = self.notes.length + ' catatan offline · Putar crown'
-              self.focusActiveScroll()
+              self.syncStatus = self.notes.length + ' catatan offline siap dibaca'
               return
             }
           }
@@ -376,7 +276,6 @@ export default {
     this.curIndex = idx
     this.bindCurrentNote()
     this.mode = 'read'
-    this.focusActiveScroll()
   },
 
   backToList() {
@@ -385,7 +284,6 @@ export default {
       this.notes[i].preview = makePreview(this.notes[i], this.checks[this.notes[i].id])
     }
     this.mode = 'list'
-    this.focusActiveScroll()
   },
 
   prevNote() {
@@ -393,7 +291,6 @@ export default {
     this.buzz('short')
     this.curIndex = (this.curIndex - 1 + this.notes.length) % this.notes.length
     this.bindCurrentNote()
-    this.focusActiveScroll()
   },
 
   nextNote() {
@@ -401,14 +298,12 @@ export default {
     this.buzz('short')
     this.curIndex = (this.curIndex + 1) % this.notes.length
     this.bindCurrentNote()
-    this.focusActiveScroll()
   },
 
   toggleMathView() {
     if (!this.curHasMath) return
     this.buzz('short')
     this.curShowMath = !this.curShowMath
-    this.focusActiveScroll()
   },
 
   bindCurrentNote() {
@@ -722,7 +617,6 @@ export default {
       if (this.notes.length === 0) this.mode = 'list'
       else this.bindCurrentNote()
     }
-    this.focusActiveScroll()
   },
 
   persistFile(srcUri, fname, cb) {
@@ -978,16 +872,12 @@ export default {
   margin-top: 10px;
   border-radius: 22px;
   background-color: #0d121d;
-}
-
-.math-stack {
-  width: 368px;
   flex-direction: column;
-  align-items: center;
 }
 
 .math-slice {
   width: 368px;
+  flex-shrink: 0;
 }
 
 .read-body-box {
